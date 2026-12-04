@@ -21,6 +21,11 @@
   var BACKUP_INTERVAL = 10 * 60 * 1000;
   var MAX_HISTORY = 100;
   var COALESCE_MS = 1500;
+  var MAX_ATTACH = 12;
+  var EDIT_FIELDS = ['title', 'description', 'icon', 'category', 'requires', 'tags'];
+  var ORIGINS = ['seed', 'library', 'custom'];
+  var seedCache = null;      // { ref, len, libRef, nodes, map, ids, libIds, hash }
+  var lastRefresh = null;
 
   var util = PSP.util;
 
@@ -54,13 +59,6 @@
 
   function libraryList() { return Array.isArray(PSP.LIBRARY) ? PSP.LIBRARY : []; }
 
-  function seedIdSet() {
-    var s = new Set();
-    seedList().forEach(function (n) {
-      if (isPlainObject(n)) { var id = sanitizeId(n.id) || util.slugify(str(n.title)); if (id) s.add(id); }
-    });
-    return s;
-  }
 
   function sanitizeId(v) {
     var s = str(v).trim();
@@ -136,6 +134,22 @@
     return Array.from(oneLine(v, 64)).slice(0, 8).join('');
   }
 
+  function nonNegInt(v) { var x = Math.round(Number(v)); return isFinite(x) && x > 0 ? x : 0; }
+
+  /** Attachment metadata only (blobs live in PSP.attachments): max 12, image/* types, unique ids. */
+  function normalizeAttachments(v) {
+    var out = [], ids = new Set();
+    (Array.isArray(v) ? v : []).forEach(function (a) {
+      if (!isPlainObject(a) || out.length >= MAX_ATTACH) return;
+      var id = oneLine(a.id, 80);
+      var type = oneLine(a.type, 100).toLowerCase();
+      if (!id || ids.has(id) || type.indexOf('image/') !== 0) return;
+      ids.add(id);
+      out.push({ id: id, name: oneLine(a.name, 200), type: type, size: nonNegInt(a.size), w: nonNegInt(a.w), h: nonNegInt(a.h) });
+    });
+    return out;
+  }
+
   function normalizeLogEntry(raw, fallbackId) {
     raw = isPlainObject(raw) ? raw : {};
     var id = oneLine(raw.id, 80);
@@ -144,16 +158,19 @@
       date: validDate(raw.date) || util.today(),
       title: oneLine(raw.title, MAX_LOG_TITLE),
       body: str(raw.body).replace(/\r\n?/g, '\n').slice(0, MAX_LOG_BODY),
-      links: normalizeLinks(raw.links)
+      links: normalizeLinks(raw.links),
+      attachments: normalizeAttachments(raw.attachments)
     };
   }
+
+  function logHasContent(e) { return !!(e.title || e.body.trim() || e.attachments.length); }
 
   function normalizeLog(v) {
     var out = [], ids = new Set();
     (Array.isArray(v) ? v : []).forEach(function (raw) {
       if (!isPlainObject(raw)) return;
       var e = normalizeLogEntry(raw);
-      if (!e.title && !e.body.trim() && !e.links.length) return;
+      if (!logHasContent(e) && !e.links.length) return;
       if (ids.has(e.id)) e.id = util.uid('log');
       ids.add(e.id);
       out.push(e);
@@ -182,8 +199,34 @@
       unlockedAt: status === 'unlocked' ? (validDate(raw.unlockedAt) || util.today()) : null,
       pos: normalizePos(raw.pos),
       custom: custom,
-      log: normalizeLog(raw.log)
+      log: normalizeLog(raw.log),
+      origin: ORIGINS.indexOf(raw.origin) >= 0 ? raw.origin : null,
+      edited: Array.isArray(raw.edited) ? EDIT_FIELDS.filter(function (f) { return raw.edited.indexOf(f) >= 0; }) : null
     };
+  }
+
+  function sameSet(a, b) {
+    if (a.length !== b.length) return false;
+    for (var i = 0; i < a.length; i++) if (b.indexOf(a[i]) < 0) return false;
+    return true;
+  }
+
+  function fieldDiffers(f, a, b) {
+    if (f === 'requires' || f === 'tags') return !sameSet(a[f] || [], b[f] || []);
+    return a[f] !== b[f];
+  }
+
+  /** Fills origin / edited. Missing `edited` on a seed node (round 1/2 data) = every field that differs from the seed. */
+  function deriveMeta(n) {
+    var info = getSeedInfo();
+    if (n.custom) n.origin = 'custom';
+    else if (!n.origin || n.origin === 'custom') n.origin = info.ids.has(n.id) ? 'seed' : (info.libIds.has(n.id) ? 'library' : 'seed');
+    if (n.origin !== 'seed') { n.edited = []; return n; }
+    if (!n.edited) {
+      var s = info.map.get(n.id);
+      n.edited = s ? EDIT_FIELDS.filter(function (f) { return fieldDiffers(f, n, s); }) : [];
+    }
+    return n;
   }
 
   function cloneNode(n) {
@@ -200,12 +243,17 @@
       unlockedAt: n.unlockedAt,
       pos: n.pos ? { x: n.pos.x, y: n.pos.y } : null,
       custom: n.custom,
-      log: n.log.map(cloneLog)
+      log: n.log.map(cloneLog),
+      origin: n.origin,
+      edited: (n.edited || []).slice()
     };
   }
 
   function cloneLog(e) {
-    return { id: e.id, date: e.date, title: e.title, body: e.body, links: e.links.slice() };
+    return {
+      id: e.id, date: e.date, title: e.title, body: e.body, links: e.links.slice(),
+      attachments: (e.attachments || []).map(function (a) { return { id: a.id, name: a.name, type: a.type, size: a.size, w: a.w, h: a.h }; })
+    };
   }
 
   function uniqueId(base, taken) {
@@ -256,14 +304,83 @@
       if (!n.title && n.id) n.title = oneLine(raw.id, MAX_TITLE);
       if (!n.title) { skipped++; return; }
       if (!n.id) n.id = uniqueId(util.slugify(n.title), function (id) { return pos.has(id); });
+      if (!opts.raw) deriveMeta(n);
       if (pos.has(n.id)) out[pos.get(n.id)] = n;
       else { pos.set(n.id, out.length); out.push(n); }
     });
     return { nodes: out, skipped: skipped };
   }
 
+  function hashStr(s) {
+    var h = 0x811c9dc5;
+    for (var i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); }
+    return (h >>> 0).toString(36);
+  }
+
+  /** Normalized seed (cached per PSP.SEED / PSP.LIBRARY reference; force=true recomputes). */
+  function getSeedInfo(force) {
+    var ref = seedList(), lib = libraryList();
+    if (!force && seedCache && seedCache.ref === ref && seedCache.len === ref.length && seedCache.libRef === lib) return seedCache;
+    var nodes = sanitizeNodeList(ref, { custom: false, raw: true }).nodes;
+    finalizeGraph(nodes);
+    var map = new Map(), libIds = new Set();
+    nodes.forEach(function (n) { n.origin = 'seed'; n.edited = []; map.set(n.id, n); });
+    lib.forEach(function (e) { if (isPlainObject(e)) { var id = sanitizeId(e.id) || util.slugify(str(e.title)); if (id) libIds.add(id); } });
+    var sig = JSON.stringify(nodes.map(function (n) {
+      return [n.id, n.title, n.category, n.icon, n.description, n.requires, n.tags];
+    }));
+    seedCache = { ref: ref, len: ref.length, libRef: lib, nodes: nodes, map: map, ids: new Set(map.keys()), libIds: libIds, hash: hashStr(sig) };
+    return seedCache;
+  }
+
+  function seedIdSet() { return getSeedInfo().ids; }
+
   function seedNodes() {
-    return sanitizeNodeList(seedList(), { custom: false }).nodes;
+    return getSeedInfo().nodes.map(cloneNode);
+  }
+
+  function reaches(map, from, target) {
+    var seen = new Set(), stack = [from];
+    while (stack.length) {
+      var cur = stack.pop();
+      if (cur === target) return true;
+      if (seen.has(cur)) continue;
+      seen.add(cur);
+      var n = map.get(cur);
+      if (n) for (var i = 0; i < n.requires.length; i++) stack.push(n.requires[i]);
+    }
+    return false;
+  }
+
+  /** Copies current seed values into unedited fields of seed-origin nodes (mutates). Returns updated node count. */
+  function refreshFields(nodes) {
+    var info = getSeedInfo();
+    finalizeGraph(nodes);
+    var map = new Map();
+    nodes.forEach(function (n) { map.set(n.id, n); });
+    var changed = new Set();
+    nodes.forEach(function (n) {
+      if (n.origin !== 'seed') return;
+      var s = info.map.get(n.id);
+      if (!s) return;
+      var ed = n.edited || [];
+      ['title', 'description', 'icon', 'category', 'tags'].forEach(function (f) {
+        if (ed.indexOf(f) >= 0 || !fieldDiffers(f, n, s)) return;
+        n[f] = f === 'tags' ? s.tags.slice() : s[f];
+        changed.add(n.id);
+      });
+      if (ed.indexOf('requires') < 0) {
+        var target = s.requires.filter(function (r) { return r !== n.id && map.has(r); });
+        if (!sameSet(target, n.requires)) {
+          var before = n.requires;
+          n.requires = [];
+          target.forEach(function (r) { if (!reaches(map, r, n.id)) n.requires.push(r); });
+          if (!sameSet(before, n.requires)) changed.add(n.id);
+        }
+      }
+    });
+    finalizeGraph(nodes);
+    return changed.size;
   }
 
   function appendMissingSeeds(nodes, removed) {
@@ -281,7 +398,8 @@
       title: oneLine(title, 80) || DEFAULT_TITLE,
       nodes: nodes,
       updatedAt: new Date().toISOString(),
-      removedSeedIds: normalizeIdList(removed)
+      removedSeedIds: normalizeIdList(removed),
+      seedVersion: getSeedInfo().hash
     };
   }
 
@@ -554,12 +672,13 @@
     finalizeGraph(nodes);
     var present = new Set(nodes.map(function (n) { return n.id; }));
     removed = removed.filter(function (x) { return !present.has(x); });
+    refreshFields(nodes);                     // unedited seed text follows the current seed
     state = freshState(nodes, d.title, removed);
     commit('import', { source: 'backup', backupId: id });
     return true;
   }
 
-  function ensure() { if (!state) init(); }
+  function ensure() { if (!state) load(); }
 
   function mustGet(id) {
     ensure();
@@ -574,9 +693,25 @@
   }
 
   /* ---------------- public API ---------------- */
-  function init() {
+  /**
+   * First call loads from localStorage (or the seed) and emits state:changed {reason:'init'}.
+   * Later calls are a documented no-op on data (in-memory state + undo history are kept, since memory is
+   * authoritative) that still re-emits state:changed {reason:'init', reinit:true}. init({reload:true}) forces a reload.
+   */
+  function init(opts) {
+    if (state && !(opts && opts.reload)) {
+      emitChange('init', { reinit: true });
+      return api;
+    }
+    load();
+    emitChange('init', {});
+    return api;
+  }
+
+  function load() {
     var data = readStored();
-    var nodes, title, removed;
+    var info = getSeedInfo(true);
+    var nodes, title, removed, refresh = null, preSnap = null;
     if (data) {
       nodes = sanitizeNodeList(data.nodes).nodes;
       title = data.title;
@@ -586,7 +721,15 @@
       title = DEFAULT_TITLE;
       removed = [];
     }
-    appendMissingSeeds(nodes, removed);
+    if (data && data.seedVersion !== info.hash) {
+      preSnap = JSON.stringify({ title: title, nodes: nodes, removedSeedIds: removed });
+      var before = nodes.length;
+      appendMissingSeeds(nodes, removed);
+      var added = nodes.length - before;
+      refresh = { updated: refreshFields(nodes), added: added };
+    } else {
+      appendMissingSeeds(nodes, removed);
+    }
     finalizeGraph(nodes);
     state = freshState(nodes, title, removed);
     if (data && data.updatedAt && typeof data.updatedAt === 'string') state.updatedAt = data.updatedAt;
@@ -594,10 +737,35 @@
     save();
     batchDepth = 0; batchDirty = 0; batchReasons = [];
     resetHistory();
-    if (data) takeBackup(hist.current, false);   // startup restore point (throttled)
+    if (refresh && (refresh.updated || refresh.added)) takeBackup(preSnap, true);   // restore point before auto-refresh
+    else if (data) takeBackup(hist.current, false);   // startup restore point (throttled)
+    lastRefresh = refresh;
+    if (refresh && PSP.bus) {
+      // Deferred so modules initialised after the store (app shell) can still hear it; also see lastSeedRefresh().
+      var fire = function () { PSP.bus.emit('seed:refreshed', { updated: refresh.updated, added: refresh.added }); };
+      if (typeof setTimeout === 'function') setTimeout(fire, 0); else fire();
+    }
     emitHistory();
-    return api;
   }
+
+  /** Copies PSP.SEED values into unedited fields of seed nodes and adds new (non-removed) seed nodes. One history step. */
+  function refreshSeedText() {
+    ensure();
+    getSeedInfo(true);
+    var res = { updated: 0, added: 0 };
+    batch(function () {
+      var before = state.nodes.length;
+      appendMissingSeeds(state.nodes, state.removedSeedIds);
+      res.added = state.nodes.length - before;
+      res.updated = refreshFields(state.nodes);
+      state.seedVersion = getSeedInfo().hash;
+      if (res.added || res.updated) commit('seed', { updated: res.updated, added: res.added });
+    });
+    return res;
+  }
+
+  function lastSeedRefresh() { return lastRefresh ? { updated: lastRefresh.updated, added: lastRefresh.added } : null; }
+  function getSeedVersion() { return getSeedInfo().hash; }
 
   function getAll() {
     ensure();
@@ -698,6 +866,7 @@
     }
     validateRequires(n.id, n.requires, n.title);
     if (n.status === 'unlocked' && !n.unlockedAt) n.unlockedAt = util.today();
+    deriveMeta(n);
     return n;
   }
 
@@ -730,10 +899,18 @@
       }
     }
     merged.id = newId;
+    merged.origin = cur.origin;                  // origin / edited are store-managed, never taken from the patch
+    merged.edited = (cur.edited || []).slice();
     var n = normalizeNode(merged, { custom: hasOwn(patch, 'custom') ? patch.custom === true : cur.custom });
     n.id = newId;
     if (!n.title) throw new Error('Title is required.');
     validateRequires(id, n.requires, n.title, newId);
+    deriveMeta(n);
+    if (n.origin === 'seed') {
+      EDIT_FIELDS.forEach(function (f) {
+        if (n.edited.indexOf(f) < 0 && fieldDiffers(f, cur, n)) n.edited.push(f);
+      });
+    }
 
     if (n.status === 'unlocked') {
       if (!n.unlockedAt) n.unlockedAt = (cur.status === 'unlocked' && cur.unlockedAt) || util.today();
@@ -751,6 +928,8 @@
         if (k >= 0) {
           o.requires[k] = newId;
           o.requires = normalizeIdList(o.requires);
+          // The rewritten edge must survive seed refreshes (the seed still points at the old id).
+          if (o.origin === 'seed' && o.edited.indexOf('requires') < 0) o.edited.push('requires');
         }
       });
       if (seedIdSet().has(id) && state.removedSeedIds.indexOf(id) < 0) state.removedSeedIds.push(id);
@@ -786,7 +965,7 @@
   function addLog(id, entry) {
     var n = mustGet(id);
     var e = normalizeLogEntry(isPlainObject(entry) ? Object.assign({}, entry, { id: null }) : {});
-    if (!e.title && !e.body.trim()) throw new Error('A log entry needs a title or some text.');
+    if (!logHasContent(e)) throw new Error('A log entry needs a title or some text.');
     n.log.push(e);
     commit('log', { id: id, logId: e.id });
     return cloneLog(e);
@@ -800,7 +979,7 @@
     if (isPlainObject(patch)) Object.keys(patch).forEach(function (k) { if (k !== 'id') merged[k] = patch[k]; });
     var e = normalizeLogEntry(merged, logId);
     e.id = logId;
-    if (!e.title && !e.body.trim()) throw new Error('A log entry needs a title or some text.');
+    if (!logHasContent(e)) throw new Error('A log entry needs a title or some text.');
     n.log[i] = e;
     commit('log', { id: id, logId: logId });
     return cloneLog(e);
@@ -855,6 +1034,7 @@
       exportedAt: new Date().toISOString(),
       updatedAt: state.updatedAt,
       removedSeedIds: state.removedSeedIds.slice(),
+      seedVersion: state.seedVersion,
       nodes: state.nodes.map(cloneNode)
     };
   }
@@ -917,6 +1097,7 @@
     }
 
     var droppedEdges = finalizeGraph(nodes);
+    refreshFields(nodes);                     // unedited seed text follows the current seed
     var presentIds = new Set(nodes.map(function (n) { return n.id; }));
     removed = removed.filter(function (id) { return !presentIds.has(id); });
     takeBackup(snapshot(), true);
@@ -966,6 +1147,8 @@
     n.unlockedAt = null;
     n.pos = null;
     n.log = [];
+    n.origin = 'library';
+    n.edited = [];
     state.nodes.push(n);
     state.removedSeedIds = state.removedSeedIds.filter(function (x) { return x !== n.id; });
     commit('add', { id: n.id, source: 'library' });
@@ -1015,6 +1198,12 @@
     batch: batch,
     listBackups: listBackups,
     restoreBackup: restoreBackup,
+    refreshSeedText: refreshSeedText,
+    lastSeedRefresh: lastSeedRefresh,
+    getSeedVersion: getSeedVersion,
+    EDIT_FIELDS: EDIT_FIELDS.slice(),
+    MAX_DESC: MAX_DESC,
+    MAX_ATTACHMENTS: MAX_ATTACH,
     BACKUP_KEY: BACKUP_KEY
   };
   Object.defineProperty(api, 'title', {

@@ -883,7 +883,7 @@ test('backups: quota errors drop oldest backups; main save is protected', functi
     assert.ok(b.length >= 1 && b.length <= 4, 'oldest dropped, got ' + b.length);
     assert.strictEqual(persisted(env).title, 'Squeezed', 'main state saved');
     // when main data alone grows past what fits alongside backups, backups give way
-    limit = storage.data[KEY].length + 600;
+    limit = storage.data[KEY].length + 700;   // node JSON grew in round 3 (origin, edited)
     s.add({ title: 'Big', description: 'x'.repeat(400) });
     assert.ok(persisted(env).nodes.some(function (n) { return n.id === 'big'; }), 'main save succeeded by dropping backups');
   } finally { console.warn = origWarn; }
@@ -911,5 +911,192 @@ test('clearHistory empties both stacks', function () {
   assert.deepStrictEqual(plain(env.hevents[env.hevents.length - 1]), { canUndo: false, canRedo: false });
 });
 
-console.log('\n' + results.pass + ' passed, ' + results.fail + ' failed');
-process.exitCode = results.fail ? 1 : 0;
+/* ---------------- Round 3 ---------------- */
+function seedWith(changes) {
+  return SEED.map(function (n) { return Object.assign({}, n, changes[n.id] || {}); });
+}
+
+test('R3: origin and edited tracking in update()', function () {
+  var env = makeEnv();
+  var s = env.store;
+  assert.strictEqual(s.get('basics').origin, 'seed');
+  assert.deepStrictEqual(plain(s.get('basics').edited), []);
+  s.update('basics', { title: 'My Basics', status: 'unlocked', pos: { x: 1, y: 1 } });
+  assert.deepStrictEqual(plain(s.get('basics').edited), ['title']);
+  s.update('basics', { description: 'Mine', tags: ['intro'], edited: [], origin: 'custom' });
+  assert.deepStrictEqual(plain(s.get('basics').edited), ['title', 'description'], 'patch cannot reset edited/origin; same tags not marked');
+  assert.strictEqual(s.get('basics').origin, 'seed');
+  var c = s.add({ title: 'Custom One' });
+  assert.strictEqual(c.origin, 'custom');
+  s.update(c.id, { title: 'Custom Two' });
+  assert.deepStrictEqual(plain(s.get(c.id).edited), []);
+  assert.strictEqual(s.addFromLibrary('hybrid-motors').node.origin, 'library');
+  // rename rewrites dependents' requires and marks them edited so refresh won't drop the edge
+  s.update('l1-rocketry', { id: 'level-1' });
+  assert.ok(s.get('l2-rocketry').edited.indexOf('requires') >= 0);
+  s.refreshSeedText();
+  assert.deepStrictEqual(plain(s.get('l2-rocketry').requires), ['level-1']);
+});
+
+test('R3: refreshSeedText updates only unedited fields, adds new seeds, one undo step', function () {
+  var storage = makeStorage();
+  var env = makeEnv({ storage: storage });
+  env.store.update('basics', { title: 'Mine' });
+  env.store.remove('weird');
+  var seed2 = seedWith({ basics: { title: 'Basics v2', description: 'New desc' }, 'l2-rocketry': { description: 'L2 desc', tags: ['cert'] } })
+    .concat([{ id: 'brand-new', title: 'Brand New', requires: ['basics'] }]);
+  env.PSP.SEED = seed2;
+  var ev0 = env.events.length;
+  var res = env.store.refreshSeedText();
+  assert.deepStrictEqual(plain(res), { updated: 2, added: 1 });
+  assert.strictEqual(env.events.length, ev0 + 1);
+  assert.strictEqual(env.events[env.events.length - 1].reason, 'batch');
+  var b = env.store.get('basics');
+  assert.strictEqual(b.title, 'Mine');
+  assert.strictEqual(b.description, 'New desc');
+  assert.strictEqual(env.store.get('l2-rocketry').description, 'L2 desc');
+  assert.ok(env.store.get('brand-new'));
+  assert.strictEqual(env.store.get('weird'), undefined, 'removed seeds stay removed');
+  assert.strictEqual(env.store.undo(), true);
+  assert.strictEqual(env.store.get('brand-new'), undefined);
+  assert.strictEqual(env.store.get('basics').description, 'Start here.');
+  assert.strictEqual(env.store.redo(), true);
+  assert.strictEqual(env.store.get('basics').description, 'New desc');
+  assert.deepStrictEqual(plain(env.store.refreshSeedText()), { updated: 0, added: 0 });
+});
+
+test('R3: init auto-refreshes on seedVersion change (no history step) and emits seed:refreshed', function () {
+  var storage = makeStorage();
+  var env = makeEnv({ storage: storage });
+  env.store.update('l1-rocketry', { description: 'My L1 notes' });
+  var v1 = persisted(env).seedVersion;
+  assert.ok(v1);
+  var env2 = makeEnv({ storage: storage, seed: seedWith({ 'l1-rocketry': { description: 'Seed L1', title: 'L1 Cert' } }), skipInit: true });
+  var got = [];
+  env2.PSP.bus.on('seed:refreshed', function (p) { got.push(plain(p)); });
+  env2.store.init();
+  assert.strictEqual(env2.store.get('l1-rocketry').description, 'My L1 notes');
+  assert.strictEqual(env2.store.get('l1-rocketry').title, 'L1 Cert');
+  assert.strictEqual(env2.store.canUndo(), false);
+  assert.notStrictEqual(persisted(env2).seedVersion, v1);
+  assert.deepStrictEqual(plain(env2.store.lastSeedRefresh()), { updated: 1, added: 0 });
+  (pending = pending || []).push(function () { assert.deepStrictEqual(got, [{ updated: 1, added: 0 }], 'seed:refreshed emitted (deferred)'); });
+  // same seed again: no refresh
+  var env3 = makeEnv({ storage: storage, seed: seedWith({ 'l1-rocketry': { description: 'Seed L1', title: 'L1 Cert' } }) });
+  assert.strictEqual(env3.store.lastSeedRefresh(), null);
+});
+
+test('R3: round 1/2 data (no edited / seedVersion) migrates without losing user edits', function () {
+  var storage = makeStorage();
+  var env = makeEnv({ storage: storage });
+  env.store.update('basics', { title: 'Custom Basics', description: 'User text' });
+  env.store.update('interstages', { tags: ['mine'] });
+  var saved = persisted(env);
+  delete saved.seedVersion;
+  saved.nodes.forEach(function (n) { delete n.edited; delete n.origin; });
+  storage.setItem(KEY, JSON.stringify(saved));
+  var env2 = makeEnv({ storage: storage, seed: seedWith({ basics: { title: 'B2', description: 'D2' }, interstages: { tags: ['x'] }, 'l1-rocketry': { description: 'fresh' } }) });
+  var s = env2.store;
+  assert.strictEqual(s.get('basics').title, 'Custom Basics');
+  assert.strictEqual(s.get('basics').description, 'User text');
+  assert.deepStrictEqual(plain(s.get('basics').edited), ['title', 'description']);
+  assert.deepStrictEqual(plain(s.get('interstages').tags), ['mine']);
+  // Without an edit record, any difference from the CURRENT seed counts as a user edit (conservative).
+  assert.strictEqual(s.get('l1-rocketry').description, '', 'differs from new seed -> treated as edited, kept');
+  assert.ok(s.get('l1-rocketry').edited.indexOf('description') >= 0);
+  assert.deepStrictEqual(plain(s.get('l2-rocketry').edited), [], 'identical to seed -> not edited');
+  assert.ok(persisted(env2).seedVersion);
+  assert.ok(s.listBackups().length >= 1, 'restore point before auto-refresh');
+});
+
+test('R3: log attachments normalized (image only, max 12, no blobs)', function () {
+  var env = makeEnv();
+  var s = env.store;
+  var atts = [{ id: 'a1', name: 'pic.jpg', type: 'IMAGE/JPEG', size: 1234.6, w: 800, h: 600, blob: 'data:xxx' },
+    { id: 'a2', name: 'doc.pdf', type: 'application/pdf' }, { id: 'a1', type: 'image/png' }, { name: 'noid', type: 'image/png' }, 'junk'];
+  for (var i = 0; i < 20; i++) atts.push({ id: 'x' + i, type: 'image/png', size: -5 });
+  var e = s.addLog('basics', { title: 'Photos', attachments: atts });
+  assert.strictEqual(e.attachments.length, 12);
+  assert.deepStrictEqual(plain(e.attachments[0]), { id: 'a1', name: 'pic.jpg', type: 'image/jpeg', size: 1235, w: 800, h: 600 });
+  assert.strictEqual(e.attachments[1].size, 0);
+  var photoOnly = s.addLog('basics', { attachments: [{ id: 'p', type: 'image/webp' }] });
+  assert.strictEqual(photoOnly.attachments.length, 1, 'attachment-only entry allowed');
+  s.updateLog('basics', e.id, { attachments: [] });
+  assert.deepStrictEqual(plain(s.get('basics').log.find(function (l) { return l.id === e.id; }).attachments), []);
+  s.undo();
+  assert.strictEqual(s.get('basics').log.find(function (l) { return l.id === e.id; }).attachments.length, 12, 'undo restores attachments');
+  var env2 = makeEnv({ storage: env.storage });
+  assert.strictEqual(env2.store.get('basics').log.length, 2, 'persisted');
+  assert.strictEqual(s.get('basics').log[0].attachments.length, 12);
+  assert.ok(env.storage.getItem(KEY).indexOf('data:xxx') < 0);
+});
+
+test('R3: description max 5000', function () {
+  var env = makeEnv();
+  var n = env.store.add({ title: 'Long', description: 'y'.repeat(6000) });
+  assert.strictEqual(n.description.length, 5000);
+  assert.strictEqual(env.store.MAX_DESC, 5000);
+});
+
+test('R3: second init() re-emits state:changed init without losing state/history', function () {
+  var env = makeEnv();
+  var s = env.store;
+  assert.strictEqual(env.events[0].reason, 'init');
+  s.setTitle('Kept');
+  var ev0 = env.events.length;
+  s.init();
+  assert.strictEqual(env.events.length, ev0 + 1);
+  assert.strictEqual(env.events[env.events.length - 1].reason, 'init');
+  assert.strictEqual(s.title, 'Kept');
+  assert.strictEqual(s.canUndo(), true);
+  s.init({ reload: true });
+  assert.strictEqual(s.title, 'Kept');
+  assert.strictEqual(s.canUndo(), false, 'reload resets history');
+});
+
+test('R3: undo/redo round-trips every mutation type', function () {
+  var env = makeEnv();
+  var s = env.store;
+  function snap() { return JSON.stringify({ n: plain(s.getAll()), r: plain(s.getRemovedSeedIds()), t: s.title }); }
+  var ops = [
+    function () { s.add({ title: 'Op Node' }); },
+    function () { s.update('basics', { title: 'Upd' }); },
+    function () { s.remove('weird'); },
+    function () { s.setStatus('basics', 'unlocked'); },
+    function () { s.addLog('basics', { title: 'L', attachments: [{ id: 'q', type: 'image/png' }] }); },
+    function () { s.updateLog('basics', s.get('basics').log[0].id, { title: 'L2' }); },
+    function () { s.removeLog('basics', s.get('basics').log[0].id); },
+    function () { s.setPos('basics', { x: 5, y: 5 }); },
+    function () { s.clearAllPos(); },
+    function () { s.setTitle('T'); },
+    function () { s.importData({ format: 'psp-techtree', version: 1, removedSeedIds: [], nodes: [{ id: 'imp', title: 'Imp' }] }, 'merge'); },
+    function () { s.resetToSeed(); },
+    function () { s.addFromLibrary('aerospike'); },
+    function () { s.update('l1-rocketry', { id: 'l1-renamed' }); },
+    function () { s.batch(function () { s.setStatus('interstages', 'in-progress'); s.addLog('interstages', { title: 'b' }); }); }
+  ];
+  ops.forEach(function (op, i) {
+    var before = snap();
+    op();
+    var after = snap();
+    assert.notStrictEqual(after, before, 'op ' + i + ' changed state');
+    assert.strictEqual(s.undo(), true, 'undo op ' + i);
+    assert.strictEqual(snap(), before, 'undo restores op ' + i);
+    assert.strictEqual(s.redo(), true, 'redo op ' + i);
+    assert.strictEqual(snap(), after, 'redo reapplies op ' + i);
+  });
+  // restoreBackup
+  var bk = s.listBackups()[0];
+  var before = snap();
+  s.restoreBackup(bk.id);
+  var after = snap();
+  s.undo(); assert.strictEqual(snap(), before);
+  s.redo(); assert.strictEqual(snap(), after);
+});
+
+var pending = pending || [];
+setTimeout(function () {
+  pending.forEach(function (fn, i) { test('R3: deferred check ' + (i + 1), fn); });
+  console.log('\n' + results.pass + ' passed, ' + results.fail + ' failed');
+  process.exitCode = results.fail ? 1 : 0;
+}, 20);

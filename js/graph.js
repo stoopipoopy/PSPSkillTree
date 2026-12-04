@@ -408,14 +408,23 @@
   /* ======================================================================
    * Transform
    * ==================================================================== */
+  /** rAF-throttled applyTransform for high-frequency input (wheel / pan / pinch): many events, one write per frame. */
+  function scheduleTransform() {
+    if (S.tRaf) return;
+    S.tRaf = requestAnimationFrame(function () { S.tRaf = 0; applyTransform(); });
+  }
+
   function applyTransform() {
     var t = S.t;
+    if (S.tRaf) { cancelAnimationFrame(S.tRaf); S.tRaf = 0; }
     if (!S.viewport) return;
     S.viewport.setAttribute('transform', 'translate(' + t.x.toFixed(2) + ' ' + t.y.toFixed(2) + ') scale(' + t.k.toFixed(4) + ')');
     S.gridPattern.setAttribute('patternTransform', 'translate(' + t.x.toFixed(2) + ' ' + t.y.toFixed(2) + ') scale(' + t.k.toFixed(4) + ')');
     S.starPattern.setAttribute('patternTransform', 'translate(' + (t.x * 0.35).toFixed(2) + ' ' + (t.y * 0.35).toFixed(2) + ')');
     S.gridRect.setAttribute('opacity', clamp((t.k - 0.1) / 0.6, 0.25, 1).toFixed(2));
+    // level of detail: full cards >= .5; simplified (big one-line short title) below; icon pills below .17
     toggle(S.svg, 'g-far', t.k < 0.45);
+    toggle(S.svg, 'g-lod', t.k < 0.5 && t.k >= 0.17);
     toggle(S.svg, 'g-vfar', t.k < 0.17);
     // while the scale is changing, drop glow filters (re-rasterising blurred cards each frame is the
     // dominant zoom cost with many nodes); restore shortly after the zoom settles.
@@ -462,7 +471,7 @@
     k = clamp(k, Math.min(floorK(), S.t.k), MAX_K);
     var wx = (px - S.t.x) / S.t.k, wy = (py - S.t.y) / S.t.k;
     var target = { x: px - wx * k, y: py - wy * k, k: k };
-    if (animMs) animateTo(target, animMs); else { stopAnim(); S.t = target; applyTransform(); }
+    if (animMs) animateTo(target, animMs); else { stopAnim(); S.t = target; scheduleTransform(); }
   }
 
   /** World-space bounds of the given node ids (default: all), including the tier header band. */
@@ -707,6 +716,7 @@
       'data-id': n.id, tabindex: 0, role: 'button',
       'aria-label': (n.title || n.id) + ', ' + cat.label + ', ' + stateLabel
     }, S.gNodes);
+    g.style.setProperty('--g-cat', cat.hex);
 
     var tip = String(n.title || n.id) + ' — ' + stateLabel + ' (' + cat.label + ')';
     if (n.description) tip += '\n' + n.description;
@@ -750,7 +760,38 @@
     }
     // pin marker is always present; CSS shows it only on .g-pinned (toggled without re-render on drag)
     svgEl('circle', { class: 'g-pin', cx: NODE_W - 7, cy: NODE_H - 7, r: 2.2 }, g);
+    // level-of-detail overlay (CSS shows it only when zoomed out): big one-line short title / big icon
+    var lod = svgEl('g', { class: 'g-lod-g' }, g);
+    svgEl('text', { class: 'g-lod-t', x: 16, y: NODE_H / 2 + 1, 'dominant-baseline': 'central', text: lodTitle(n.title || n.id) }, lod);
+    svgEl('text', { class: 'g-lod-i', x: NODE_W / 2, y: NODE_H / 2 + 2, 'text-anchor': 'middle', 'dominant-baseline': 'central', text: n.icon || cat.icon }, lod);
     return g;
+  }
+
+  /** Short title for the zoomed-out LOD view: drop parentheticals, cut at a word boundary to fit one big line. */
+  var LOD_FONT = '700 34px system-ui, -apple-system, "Segoe UI", sans-serif', LOD_MAX = NODE_W - 26;
+  function lodTitle(str) {
+    str = String(str).replace(/\s*\([^)]*\)\s*/g, ' ').replace(/\s+/g, ' ').trim() || String(str);
+    var ck = 'lod|' + str;
+    if (S.measureCache.has(ck)) return S.measureCache.get(ck);
+    var ctx = S.measureCtx;
+    function w(s) { if (ctx) { ctx.font = LOD_FONT; return ctx.measureText(s).width; } return s.length * 19; }
+    var out = str;
+    if (w(str) > LOD_MAX) {
+      var words = str.split(' '), line = '';
+      for (var i = 0; i < words.length; i++) {
+        var next = line ? line + ' ' + words[i] : words[i];
+        if (w(next + '…') > LOD_MAX) break;
+        line = next;
+      }
+      if (!line || w(line) < LOD_MAX * 0.45) {
+        var lo = 0, hi = str.length;
+        while (lo < hi) { var mid = (lo + hi + 1) >> 1; if (w(str.slice(0, mid).trimEnd() + '…') <= LOD_MAX) lo = mid; else hi = mid - 1; }
+        line = str.slice(0, lo).trimEnd();
+      }
+      out = line + '…';
+    }
+    S.measureCache.set(ck, out);
+    return out;
   }
 
   function buildEdge(from, to) {
@@ -1306,7 +1347,7 @@
       var wx = (g.mid.x - g.t0.x) / g.t0.k, wy = (g.mid.y - g.t0.y) / g.t0.k;
       S.t = { x: pi.mid.x - wx * k, y: pi.mid.y - wy * k, k: k };
       S.interacted = true;
-      applyTransform();
+      scheduleTransform();
       return;
     }
     if (e.pointerId !== g.pointerId) return;
@@ -1325,7 +1366,7 @@
     if (g.type === 'pan') {
       S.t = { x: g.t0.x + dx, y: g.t0.y + dy, k: S.t.k };
       S.interacted = true;
-      applyTransform();
+      scheduleTransform();
     } else if (g.type === 'node') {
       S.livePos[g.id] = { x: g.origin.x + dx / S.t.k, y: g.origin.y + dy / S.t.k };
       positionNode(g.id);
@@ -1734,7 +1775,20 @@
       computeMatches();
       applyFilterClasses();
     });
-    PSP.bus.on('view:fit', function () { fit(true); });
+    PSP.bus.on('view:fit', function () {
+      fit(true);
+      // the side panel may be sliding in/out (e.g. node:select null + view:fit): refit once it settles so the
+      // tree is centred in the final visible area (unless the user grabbed the view meanwhile)
+      clearTimeout(S.fitAfterPanel);
+      var panel = document.getElementById('panel'), wasOpen = panel && panel.classList.contains('open');
+      requestAnimationFrame(function () {
+        var p = document.getElementById('panel');
+        if (!p) return;
+        var moving = (p.getAnimations && p.getAnimations().length > 0) || p.classList.contains('open') !== wasOpen;
+        if (!moving) return;
+        S.fitAfterPanel = setTimeout(function () { if (!S.interacted && !S.gesture) fit(true); }, 330);
+      });
+    });
 
     render();
     S.size = viewSize();

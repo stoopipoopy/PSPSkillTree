@@ -398,6 +398,7 @@ input[type="search"].input::-webkit-search-cancel-button { filter: invert(.7); c
   text-align: left;
 }
 .menu-item:hover, .menu-item:focus-visible { background: var(--panel-2); outline: none; }
+.menu-item:focus-visible { box-shadow: inset 3px 0 0 var(--accent), inset 0 0 0 1px var(--accent); }
 .menu-item .menu-icon { width: 18px; text-align: center; flex: 0 0 auto; }
 .menu-item .menu-kbd { margin-left: auto; }
 .menu-item.menu-danger { color: #fda4af; }
@@ -461,10 +462,11 @@ kbd, .kbd {
 }
 
 /* ---------------- toasts ---------------- */
+/* bottom-centre of the tree area, never over the topbar / tree header; centred in the free graph area when the panel is open */
 #toasts {
   position: fixed;
   left: 50%;
-  top: calc(var(--topbar-h, 56px) + 14px);
+  bottom: 22px;
   z-index: 70;
   transform: translateX(-50%);
   display: flex;
@@ -472,12 +474,18 @@ kbd, .kbd {
   align-items: center;
   gap: 8px;
   width: max-content;
-  max-width: calc(100vw - 24px);
+  max-width: min(520px, calc(100vw - 24px));
   pointer-events: none;
+  transition: bottom .25s ease, left .28s cubic-bezier(.2, .8, .2, 1);
 }
+@media (min-width: 720px) {
+  body:has(#panel.open) #toasts { left: calc((100vw - 400px) / 2); max-width: min(520px, calc(100vw - 424px)); }
+}
+/* keep clear of the first-run card / empty-state card */
+body:has(.app-onboard.show) #toasts { bottom: 104px; }
 .toast {
   max-width: 520px;
-  padding: 10px 16px 10px 14px;
+  padding: 9px 16px 9px 14px;
   border: 1px solid var(--border);
   border-left: 4px solid var(--accent);
   border-radius: 10px;
@@ -487,7 +495,7 @@ kbd, .kbd {
   line-height: 1.45;
   box-shadow: var(--shadow);
   opacity: 0;
-  transform: translateY(-12px) scale(.98);
+  transform: translateY(12px) scale(.98);
   transition: opacity .25s ease, transform .25s ease;
   pointer-events: auto;
   cursor: pointer;
@@ -689,7 +697,7 @@ kbd, .kbd {
   #filter-menu { position: fixed; top: calc(var(--topbar-h) + 4px); left: 8px; right: 8px; width: auto; max-width: none; }
   #more-menu { position: fixed; top: calc(var(--topbar-h) + 4px); right: 8px; }
   #legend { left: 8px; bottom: 8px; width: 180px; max-height: calc(100% - 16px); }
-  #toasts { top: calc(var(--topbar-h, 56px) + 8px); gap: 6px; }
+  #toasts { bottom: 14px; gap: 6px; }
   .toast { padding: 8px 12px 8px 11px; font-size: 12.5px; }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -728,7 +736,68 @@ kbd, .kbd {
   .app-legend-caret { display: none; }
 }
 
-/* While a modal is open, toasts move to the bottom so they never cover modal headers/fields. */
+/* While a modal is open, toasts sit at the very bottom so they never cover modal headers/fields. */
 body.e-modal-open #toasts,
 body:has(.app-modal-backdrop) #toasts,
-body:has(#confirm-dialog[open]) #toasts { top: auto; bottom: 18px; }
+body:has(#confirm-dialog[open]) #toasts { bottom: 18px; left: 50%; }
+
+/* ---------------- first-run onboarding card ---------------- */
+.app-onboard {
+  position: absolute;
+  left: 50%;
+  bottom: 18px;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: max-content;
+  max-width: min(560px, calc(100% - 32px));
+  padding: 10px 10px 10px 14px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius);
+  background: rgba(15,24,48,.94);
+  box-shadow: var(--shadow);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  font-size: 12.5px;
+  opacity: 0;
+  transform: translate(-50%, 10px);
+  transition: opacity .25s ease, transform .25s ease;
+}
+.app-onboard.show { opacity: 1; transform: translate(-50%, 0); }
+.app-onboard-icon { font-size: 20px; flex: 0 0 auto; }
+.app-onboard-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.app-onboard-text strong { font-size: 13px; }
+.app-onboard-text span { color: var(--text-dim); }
+.app-onboard-close {
+  flex: 0 0 auto; width: 28px; height: 28px; border: 0; border-radius: 8px;
+  background: transparent; color: var(--text-dim); font-size: 18px; line-height: 1;
+}
+.app-onboard-close:hover { background: var(--panel-2); color: var(--text); }
+@media (max-width: 720px) {
+  .app-onboard { bottom: 60px; }
+  body:has(.app-onboard.show) #toasts { bottom: 160px; }
+}
+
+/* ---------------- empty state ---------------- */
+.app-empty {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  z-index: 6;
+  transform: translate(-50%, -50%);
+  width: min(440px, calc(100% - 32px));
+  padding: 26px 24px 22px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: rgba(15,24,48,.95);
+  box-shadow: var(--shadow), 0 0 40px rgba(56,189,248,.08);
+  text-align: center;
+  animation: app-fade .2s ease-out;
+}
+.app-empty-icon { font-size: 34px; margin-bottom: 8px; }
+.app-empty-title { font-size: 18px; margin-bottom: 8px; }
+.app-empty-text { color: var(--text-dim); line-height: 1.55; margin-bottom: 18px; }
+.app-empty-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+body.app-is-empty .g-empty { display: none; }

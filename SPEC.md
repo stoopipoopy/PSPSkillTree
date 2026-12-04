@@ -253,3 +253,35 @@ Modules may be missing at runtime: always guard (`PSP.files && ...`).
 | `portfolio:export` | `{}` | app |
 
 z-index: modals 50 (timeline uses the modal layer). Class prefixes: files `.f-`, timeline `.t-`, portfolio `.pf-`.
+
+
+---
+
+# Round 3 additions (binding)
+
+### store.js (extended)
+- **Seed refresh.** Each seed-origin node tracks which user-facing fields the user has edited: `node.edited` is an array of field names out of `title`, `description`, `icon`, `category`, `requires`, `tags`. `update()` adds a field to it whenever that field changes on a node with `origin:'seed'`.
+- `store.refreshSeedText()` copies the current `PSP.SEED` values into every seed node's unedited fields. It also adds seed nodes that are new and not in `removedSeedIds`. It runs inside one batch, counts as one history step, and returns `{updated, added}`.
+- The store saves `seedVersion` (a short hash of `PSP.SEED`). When `init()` sees a different `seedVersion`, it runs `refreshSeedText()` automatically (with no history step) and emits `seed:refreshed {updated, added}`.
+- Log entries may carry `attachments: [{id, name, type, size, w, h}]`. The store normalizes these but never stores blobs: it keeps at most 12 attachments per entry and only `type` values that start with `image/`.
+- The description max length is 5000 everywhere.
+
+### attachments.js — `PSP.attachments` (NEW; loaded after store, before panel)
+- Images live in IndexedDB db `psp-attachments`, store `blobs`, keyed by attachment id. Before saving, images are downscaled to a max of 1600px on the longest edge (JPEG q0.85, or PNG when transparent). A thumbnail of 320px is kept too.
+- API:
+  - `add(file) → Promise<meta>`
+  - `getURL(id, thumb?) → Promise<objectURL|null>`
+  - `getDataURL(id, thumb?) → Promise<string|null>`
+  - `remove(id)`
+  - `gc() → Promise<count>`, which deletes blobs that no node log references
+  - `exportAll() → Promise<{id: dataURL}>`
+  - `importAll(map)`
+  - `openLightbox(list, index)`
+- There is no automatic garbage collection, because undo can bring references back.
+
+### portfolio.js
+- `exportHTMLAsync() → Promise<string>` embeds attachment thumbnails as data URLs. `download()` uses it when `PSP.attachments` exists.
+
+### New bus events
+- `seed:refreshed {updated, added}`
+- `attachments:changed {}`

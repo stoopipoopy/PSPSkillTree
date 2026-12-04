@@ -9,6 +9,7 @@
     'September', 'October', 'November', 'December'];
   var TAGLINE = 'Engineering Portfolio \u2014 Amateur Rocketry & Aerospace';
   var inited = false;
+  var THUMBS = null; // {attachmentId: dataURL} while exportHTMLAsync renders
 
   /* ---------------- helpers ---------------- */
   function util() { return PSP.util || {}; }
@@ -258,10 +259,16 @@
       return s ? '<a href="' + esc(s) + '" target="_blank" rel="noopener noreferrer">\u2197 ' + esc(linkLabel(s)) + '</a>'
         : (String(u || '').trim() ? '<span class="nolink">' + esc(u) + '</span>' : '');
     }).filter(Boolean);
+    var shots = (Array.isArray(e.attachments) ? e.attachments : []).map(function (a) {
+      var src = a && THUMBS && THUMBS[a.id];
+      if (!src || !/^data:image\/[a-z0-9.+-]+;base64,[a-z0-9+\/=\s]+$/i.test(src)) return '';
+      return '<figure class="shot"><img src="' + esc(src) + '" alt="' + esc(a.name || 'Attachment') + '" loading="lazy" decoding="async"></figure>';
+    }).filter(Boolean);
     return '<li class="log">' +
       '<div class="log-h"><time>' + esc(isoOk(e.date) ? fmtDate(e.date) : (e.date || 'Undated')) + '</time>' +
       (e.title ? '<strong>' + esc(e.title) + '</strong>' : '') + '</div>' +
       (e.body ? '<p class="log-b">' + esc(e.body) + '</p>' : '') +
+      (shots.length ? '<div class="shots">' + shots.join('') + '</div>' : '') +
       (links.length ? '<div class="links">' + links.join('') + '</div>' : '') + '</li>';
   }
 
@@ -395,6 +402,9 @@
     '.log-h{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}.log-h time{font:12px var(--mono);color:var(--dim)}.log-h strong{font-size:14px}',
     '.log-b{margin:4px 0 0;font-size:13.5px;color:#c9d3f2;white-space:pre-wrap;overflow-wrap:anywhere}',
     '.links{display:flex;flex-wrap:wrap;gap:6px 14px;margin-top:6px;font-size:12.5px}.links a{overflow-wrap:anywhere}.nolink{color:var(--dim);overflow-wrap:anywhere}',
+    '.shots{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:8px;margin-top:10px}',
+    '.shot{margin:0;aspect-ratio:4/3;border-radius:10px;overflow:hidden;border:1px solid var(--border);background:var(--bg2)}',
+    '.shot img{display:block;width:100%;height:100%;object-fit:cover}',
     '.empty{color:var(--dim);font-style:italic;padding:22px;border:1px dashed var(--border);border-radius:14px;text-align:center;margin:0}',
     '.tl-m h3{font:600 13px var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--accent);margin:26px 0 12px}',
     '.tl-m:first-child h3{margin-top:0}',
@@ -469,8 +479,35 @@
 
   function filename() { return 'petro-space-program-portfolio-' + today() + '.html'; }
 
+  /** Promise<string>: exportHTML() with attachment thumbnails embedded as data URLs. */
+  function exportHTMLAsync() {
+    var A = PSP.attachments;
+    if (!A || typeof A.getDataURL !== 'function') return Promise.resolve(exportHTML());
+    var ids = [];
+    var nodes = (PSP.store && typeof PSP.store.getAll === 'function') ? PSP.store.getAll() : [];
+    nodes.forEach(function (n) {
+      if (n.status !== 'unlocked' && n.status !== 'in-progress') return;
+      (n.log || []).forEach(function (e) {
+        (e.attachments || []).forEach(function (a) { if (a && a.id && ids.indexOf(a.id) < 0) ids.push(a.id); });
+      });
+    });
+    var map = {};
+    return Promise.all(ids.map(function (id) {
+      return Promise.resolve().then(function () { return A.getDataURL(id, true); })
+        .then(function (u) { if (typeof u === 'string') map[id] = u; }, function () { /* skip missing */ });
+    })).then(function () {
+      THUMBS = map;
+      try { return exportHTML(); } finally { THUMBS = null; }
+    });
+  }
+
   function download() {
-    var html = exportHTML(), name = filename(), mime = 'text/html;charset=utf-8';
+    if (PSP.attachments) return exportHTMLAsync().then(function (html) { return saveHTML(html); });
+    return saveHTML(exportHTML());
+  }
+
+  function saveHTML(html) {
+    var name = filename(), mime = 'text/html;charset=utf-8';
     if (PSP.app && typeof PSP.app.download === 'function') {
       PSP.app.download(name, html, mime);
     } else {
@@ -496,15 +533,17 @@
     if (inited || !PSP.bus) return;
     inited = true;
     PSP.bus.on('portfolio:export', function () {
-      try {
-        var name = download();
-        if (util().toast) util().toast('Portfolio exported \u2014 ' + name, 'success');
-      } catch (err) {
+      function fail(err) {
         console.error('[PSP.portfolio] export failed:', err);
         if (util().toast) util().toast('Portfolio export failed: ' + (err && err.message || err), 'error');
       }
+      try {
+        Promise.resolve(download()).then(function (name) {
+          if (util().toast) util().toast('Portfolio exported \u2014 ' + name, 'success');
+        }, fail);
+      } catch (err) { fail(err); }
     });
   }
 
-  PSP.portfolio = { init: init, exportHTML: exportHTML, download: download, preview: preview, filename: filename };
+  PSP.portfolio = { init: init, exportHTML: exportHTML, exportHTMLAsync: exportHTMLAsync, download: download, preview: preview, filename: filename };
 })(window.PSP);

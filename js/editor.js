@@ -30,6 +30,8 @@
     '🎓', '📦', '🧰', '🧲', '💨', '❄️'
   ];
   var ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+  var DESC_MAX = 5000;          // SPEC round 3: description max length everywhere
+  var DESC_WARN = 4500;
 
   /* Quick-start templates for the new-tech form: prefill category, icon and tags. */
   var TEMPLATES = [
@@ -188,6 +190,7 @@
     m.docKey = function (e) {
       if (current !== m || confirmOpen() || m.modal.contains(e.target)) return;
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); requestClose(); }
+      else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && m.onKey) { e.stopPropagation(); m.onKey(e); }
       else if (e.key === 'Tab') {
         e.preventDefault();
         var f = focusables(m.modal);
@@ -291,6 +294,7 @@
       idTouched: isEdit,
       requires: [],
       query: '',
+      active: null,
       template: null
     };
     (isEdit ? (node.requires || []) : presetRequires || []).forEach(function (r) {
@@ -326,10 +330,12 @@
     );
     statusSel.value = isEdit && node.status ? node.status : 'none';
     var descIn = el('textarea', {
-      class: 'input e-textarea', id: util.uid('e-f'), rows: '3', maxlength: '2000',
+      class: 'input e-textarea', id: util.uid('e-f'), rows: '3', maxlength: String(DESC_MAX),
       placeholder: 'What is this tech and why does it matter? (1–3 sentences)'
     });
-    descIn.value = src ? (src.description || '') : '';
+    descIn.value = src ? String(src.description || '').slice(0, DESC_MAX) : '';
+    var descCount = el('span', { class: 'e-count', id: util.uid('e-d') });
+    var descHint = el('span', { class: 'e-hint', id: util.uid('e-d'), text: 'Plain text. Line breaks are kept.' });
     var tagsIn = el('input', {
       class: 'input', type: 'text', id: util.uid('e-f'), autocomplete: 'off',
       placeholder: 'comma, separated, tags', value: src ? (src.tags || []).filter(function (t) {
@@ -338,14 +344,30 @@
       }).join(', ') : ''
     });
 
+    function errBox(extra) {
+      return el('div', { class: 'e-error' + (extra ? ' ' + extra : ''), id: util.uid('e-err'), role: 'alert' });
+    }
     var errs = {
-      title: el('div', { class: 'e-error', role: 'alert' }),
-      id: el('div', { class: 'e-error', role: 'alert' }),
-      requires: el('div', { class: 'e-error', role: 'alert' }),
-      general: el('div', { class: 'e-error e-error-general', role: 'alert' })
+      title: errBox(),
+      id: errBox(),
+      requires: errBox(),
+      general: errBox('e-error-general')
     };
-    var idHint = el('div', { class: 'e-hint' });
-    var statusWarn = el('div', { class: 'e-warn' });
+    var idHint = el('div', { class: 'e-hint', id: util.uid('e-d') });
+    var tagsHint = el('div', { class: 'e-hint', id: util.uid('e-d'), text: 'Separate tags with commas.' });
+    var statusWarn = el('div', { class: 'e-warn', id: util.uid('e-d') });
+    var srStatus = el('div', { class: 'e-sr', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' });
+    titleIn.setAttribute('aria-describedby', errs.title.id);
+    idIn.setAttribute('aria-describedby', idHint.id + ' ' + errs.id.id);
+    descIn.setAttribute('aria-describedby', descCount.id + ' ' + descHint.id);
+    tagsIn.setAttribute('aria-describedby', tagsHint.id);
+    statusSel.setAttribute('aria-describedby', statusWarn.id);
+
+    function announce(msg) {
+      // Clear first so repeating the same message is still announced.
+      srStatus.textContent = '';
+      setTimeout(function () { srStatus.textContent = msg; }, 30);
+    }
 
     /* --- emoji grid --- */
     var emojiGrid = el('div', { class: 'e-emoji-grid', role: 'group', 'aria-label': 'Pick an icon' },
@@ -361,14 +383,22 @@
       'on:click': function () { iconIn.value = ''; refreshIcon(); iconIn.focus(); }
     }, 'Reset');
 
-    /* --- prerequisite picker --- */
-    var chipsBox = el('div', { class: 'e-chips', 'aria-live': 'polite' });
-    var searchIn = el('input', {
-      class: 'input e-prereq-search', type: 'search', autocomplete: 'off',
-      placeholder: 'Search techs to add as prerequisites…', 'aria-label': 'Search prerequisites'
+    /* --- prerequisite picker (combobox: focus stays in the search box, options via aria-activedescendant) --- */
+    var chipsBox = el('div', { class: 'e-chips' });
+    var optList = el('div', {
+      class: 'e-options', id: util.uid('e-opts'), role: 'listbox', 'aria-multiselectable': 'true',
+      'aria-label': 'Available prerequisites'
     });
-    var optCount = el('span', { class: 'e-hint e-opt-count' });
-    var optList = el('div', { class: 'e-options', role: 'listbox', 'aria-multiselectable': 'true', 'aria-label': 'Available prerequisites' });
+    var pickHint = el('span', { class: 'e-sr', id: util.uid('e-d'),
+      text: 'Use Up and Down to move through the list, Enter to add or remove the highlighted tech, Backspace on an empty search to remove the last prerequisite.' });
+    var searchIn = el('input', {
+      class: 'input e-prereq-search', type: 'text', autocomplete: 'off', spellcheck: 'false',
+      placeholder: 'Search techs to add as prerequisites…', 'aria-label': 'Search prerequisites',
+      role: 'combobox', 'aria-autocomplete': 'list', 'aria-expanded': 'true', 'aria-controls': optList.id,
+      'aria-describedby': errs.requires.id + ' ' + pickHint.id
+    });
+    var optCount = el('span', { class: 'e-hint e-opt-count', 'aria-hidden': 'true' });
+    var optPrefix = util.uid('e-o') + '-';
     var preview = el('div', { class: 'e-preview' });
 
     /* --- quick-start templates (fresh new techs only) --- */
@@ -410,8 +440,8 @@
         field('Category', el('div', { class: 'e-select-wrap', id: null }, catSwatch, catSel), null, 'e-grow'),
         field('Status', statusSel, statusWarn, 'e-grow')
       ),
-      field('Description', descIn),
-      field('Tags', tagsIn, el('div', { class: 'e-hint', text: 'Separate tags with commas.' })),
+      field('Description', descIn, el('div', { class: 'e-field-foot' }, descHint, descCount)),
+      field('Tags', tagsIn, tagsHint),
       el('div', { class: 'e-field' },
         el('div', { class: 'e-label-row' },
           el('span', { class: 'e-label', text: 'Prerequisites' }),
@@ -420,12 +450,14 @@
         el('div', { class: 'e-prereq' },
           chipsBox,
           el('div', { class: 'e-prereq-searchrow' }, searchIn, optCount),
-          optList
+          optList,
+          pickHint
         ),
         errs.requires
       ),
       preview,
-      errs.general
+      errs.general,
+      srStatus
     );
     // Fix label association for category (select is nested in a wrapper).
     form.querySelectorAll('.e-label').forEach(function (lab) {
@@ -591,19 +623,21 @@
       refreshPreview();
     }
 
+    var cycParent = {};   // descendant id -> the node it was reached from (for explaining cycles)
     function cycleSet() {
       var blocked = new Set();
+      cycParent = {};
       if (!isEdit) return blocked;
       var all = store.getAll();
       var kids = {};
       all.forEach(function (n) {
         (n.requires || []).forEach(function (r) { (kids[r] = kids[r] || []).push(n.id); });
       });
-      var stack = [origId];
-      while (stack.length) {
-        var cur = stack.pop();
+      var queue = [origId];
+      while (queue.length) {
+        var cur = queue.shift();
         (kids[cur] || []).forEach(function (k) {
-          if (!blocked.has(k)) { blocked.add(k); stack.push(k); }
+          if (!blocked.has(k) && k !== origId) { blocked.add(k); cycParent[k] = cur; queue.push(k); }
         });
       }
       if (typeof store.wouldCycle === 'function') {
@@ -616,15 +650,40 @@
       return blocked;
     }
 
-    function toggleReq(id, refocus) {
+    /** Human explanation of why `id` can't be a prerequisite (it already depends on this tech). */
+    function cycleMessage(id) {
+      var chain = [id], guard = 0;
+      while (cycParent[chain[0]] && chain[0] !== origId && guard++ < 50) chain.unshift(cycParent[chain[0]]);
+      var me = titleIn.value.trim() || nodeTitle(origId);
+      var names = chain.map(function (x) { return x === origId ? me : nodeTitle(x); });
+      var path = names.length > 1 && names.length <= 6 ? ' (' + names.join(' → ') + ')' : '';
+      return '“' + nodeTitle(id) + '” can’t be a prerequisite: it already builds on “' + me + '”' + path +
+        ', so adding it would create a cycle.';
+    }
+
+    function toggleReq(id) {
       var i = st.requires.indexOf(id);
-      if (i >= 0) st.requires.splice(i, 1); else st.requires.push(id);
+      var adding = i < 0;
+      if (adding) st.requires.push(id); else st.requires.splice(i, 1);
       errs.requires.textContent = '';
+      errs.requires.classList.remove('e-error-info');
+      searchIn.removeAttribute('aria-invalid');
       renderPicker();
-      if (refocus) {
-        var opt = optList.querySelector('[data-id="' + cssEsc(id) + '"]');
-        if (opt) opt.focus(); else searchIn.focus();
+      var n = st.requires.length;
+      announce((adding ? 'Added ' : 'Removed ') + nodeTitle(id) + '. ' +
+        (n ? n + ' prerequisite' + (n === 1 ? '' : 's') + '.' : 'No prerequisites.'));
+    }
+
+    /** Toggle the option for `id`, or explain why it can't be picked. */
+    function pickOption(id) {
+      if (!id) return;
+      if (st.requires.indexOf(id) < 0 && cycleSet().has(id)) {
+        errs.requires.classList.add('e-error-info');
+        errs.requires.textContent = cycleMessage(id);
+        return;
       }
+      toggleReq(id);
+      setActive(id, false);
     }
 
     function renderChips() {
@@ -680,14 +739,16 @@
         var state = safeState(n.id);
         var stInfo = (PSP.STATES && PSP.STATES[state]) || { label: state, color: 'var(--state-locked)' };
         var tier = safeDepth(n.id) + 1;
-        frag.appendChild(el('button', {
-          type: 'button', class: 'e-option' + (selected ? ' e-selected' : '') + (cyc ? ' e-disabled' : ''),
-          role: 'option', tabindex: '-1', 'aria-selected': selected ? 'true' : 'false',
+        frag.appendChild(el('div', {
+          class: 'e-option' + (selected ? ' e-selected' : '') + (cyc ? ' e-disabled' : '') + (st.active === n.id ? ' e-active' : ''),
+          role: 'option', id: optPrefix + n.id, 'aria-selected': selected ? 'true' : 'false',
           'aria-disabled': cyc ? 'true' : null,
           title: (cyc ? 'Would create a cycle' : (selected ? 'Click to remove' : 'Click to add')) + ' · ' + stInfo.label + ' · Tier ' + tier,
           dataset: { id: n.id, state: state },
           style: { '--e-c': cat.color },
-          'on:click': function () { if (!cyc) toggleReq(n.id, true); }
+          // Keep focus in the search box (combobox pattern).
+          'on:mousedown': function (ev) { ev.preventDefault(); },
+          'on:click': function () { pickOption(n.id); searchIn.focus(); }
         },
           el('span', { class: 'e-sdot', dataset: { state: state }, style: { background: stInfo.color }, 'aria-hidden': 'true' }),
           el('span', { class: 'e-opt-icon', text: n.icon || cat.icon, 'aria-hidden': 'true' }),
@@ -699,6 +760,7 @@
         ));
       });
       optList.appendChild(frag);
+      setActive(st.active, false);
     }
 
     function safeState(id) {
@@ -720,28 +782,55 @@
       return (window.CSS && CSS.escape) ? CSS.escape(s) : String(s).replace(/["\\]/g, '\\$&');
     }
 
-    function moveOpt(from, dir) {
+    function setActive(id, scroll) {
+      st.active = id || null;
+      var found = null;
+      optList.querySelectorAll('.e-option').forEach(function (o) {
+        var on = o.dataset.id === st.active;
+        o.classList.toggle('e-active', on);
+        if (on) found = o;
+      });
+      if (found) {
+        searchIn.setAttribute('aria-activedescendant', found.id);
+        if (scroll !== false) found.scrollIntoView({ block: 'nearest' });
+      } else {
+        st.active = null;
+        searchIn.removeAttribute('aria-activedescendant');
+      }
+    }
+
+    function moveActive(dir) {
       var opts = Array.prototype.slice.call(optList.querySelectorAll('.e-option'));
       if (!opts.length) return;
-      var i = opts.indexOf(from);
-      var next = i < 0 ? (dir > 0 ? 0 : opts.length - 1) : i + dir;
-      if (next < 0) { searchIn.focus(); return; }
-      if (next >= opts.length) next = opts.length - 1;
-      opts[next].focus();
-      opts[next].scrollIntoView({ block: 'nearest' });
+      var ids = opts.map(function (o) { return o.dataset.id; });
+      var i = ids.indexOf(st.active);
+      var next;
+      if (dir === 'first') next = 0;
+      else if (dir === 'last') next = ids.length - 1;
+      else next = i < 0 ? (dir > 0 ? 0 : ids.length - 1) : Math.max(0, Math.min(ids.length - 1, i + dir));
+      setActive(ids[next]);
     }
 
     titleIn.addEventListener('input', function () {
       errs.title.textContent = '';
+      titleIn.removeAttribute('aria-invalid');
       if (!st.idTouched) idIn.value = titleIn.value.trim() ? uniqueSlug(titleIn.value) : '';
       refreshId();
       refreshPreview();
     });
     idIn.addEventListener('input', function () {
       errs.id.textContent = '';
+      idIn.removeAttribute('aria-invalid');
       // Clearing the field hands the ID back to auto-generation (refilled on blur, not mid-typing).
       st.idTouched = isEdit || idIn.value.trim() !== '';
       refreshId();
+      // Live, non-intrusive duplicate check (no focus change).
+      var v = idIn.value.trim();
+      var other = v && v !== origId && ID_RE.test(v) ? store.get(v) : null;
+      if (other) {
+        errs.id.textContent = 'ID “' + v + '” is already used by “' + other.title + '”.';
+        idIn.setAttribute('aria-invalid', 'true');
+      }
     });
     idIn.addEventListener('blur', function () {
       var v = idIn.value.trim();
@@ -754,32 +843,51 @@
     iconIn.addEventListener('input', function () { refreshIcon(); refreshPreview(); });
     catSel.addEventListener('change', function () { refreshCat(); refreshPreview(); });
     statusSel.addEventListener('change', refreshStatusWarn);
-    searchIn.addEventListener('input', util.debounce(function () { st.query = searchIn.value; renderOptions(); }, 80));
+    var descWasMax = false;
+    function refreshDescCount() {
+      var len = descIn.value.length;
+      descCount.textContent = len.toLocaleString() + ' / ' + DESC_MAX.toLocaleString();
+      descCount.classList.toggle('e-count-warn', len >= DESC_WARN && len < DESC_MAX);
+      descCount.classList.toggle('e-count-max', len >= DESC_MAX);
+      if (len >= DESC_MAX && !descWasMax) announce('Description limit of ' + DESC_MAX + ' characters reached.');
+      descWasMax = len >= DESC_MAX;
+    }
+    descIn.addEventListener('input', refreshDescCount);
+    searchIn.addEventListener('input', util.debounce(function () {
+      st.query = searchIn.value;
+      st.active = null;
+      renderOptions();
+      // Highlight the best match so Enter picks it.
+      if (st.query.trim()) {
+        var first = optList.querySelector('.e-option:not(.e-disabled)');
+        if (first) setActive(first.dataset.id);
+      }
+    }, 80));
     searchIn.addEventListener('keydown', function (e) {
-      if (e.key === 'ArrowDown') { e.preventDefault(); moveOpt(null, 1); }
+      if (e.key === 'ArrowDown') { e.preventDefault(); moveActive(1); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); moveActive(-1); }
+      else if (e.key === 'PageDown') { e.preventDefault(); moveActive(8); }
+      else if (e.key === 'PageUp') { e.preventDefault(); moveActive(-8); }
       else if (e.key === 'Enter' && !(e.ctrlKey || e.metaKey)) {
         e.preventDefault();
-        st.query = searchIn.value;
-        renderOptions();
-        var first = optList.querySelector('.e-option:not(.e-disabled):not(.e-selected)');
-        if (first) {
-          toggleReq(first.dataset.id);
-          searchIn.select();
+        if (st.query !== searchIn.value) { st.query = searchIn.value; renderOptions(); }
+        var id = st.active;
+        if (!id && st.query.trim()) {
+          var first = optList.querySelector('.e-option:not(.e-disabled):not(.e-selected)');
+          id = first && first.dataset.id;
         }
+        if (id) { pickOption(id); searchIn.select(); }
+      } else if (e.key === 'Backspace' && !searchIn.value && st.requires.length &&
+                 !(e.ctrlKey || e.metaKey || e.altKey)) {
+        e.preventDefault();
+        toggleReq(st.requires[st.requires.length - 1]);
       } else if (e.key === 'Escape' && searchIn.value) {
         e.preventDefault();
         searchIn.value = '';
         st.query = '';
+        st.active = null;
         renderOptions();
       }
-    });
-    optList.addEventListener('keydown', function (e) {
-      var t = e.target.closest && e.target.closest('.e-option');
-      if (!t) return;
-      if (e.key === 'ArrowDown') { e.preventDefault(); moveOpt(t, 1); }
-      else if (e.key === 'ArrowUp') { e.preventDefault(); moveOpt(t, -1); }
-      else if (e.key === 'Home') { e.preventDefault(); moveOpt(null, 1); }
-      else if (e.key === 'End') { e.preventDefault(); moveOpt(null, -1); }
     });
     // Plain Enter in single-line inputs should not submit implicitly; Ctrl/Cmd+Enter saves (handled by modal).
     form.addEventListener('keydown', function (e) {
@@ -789,13 +897,14 @@
     /* --- save / delete --- */
     function clearErrors() {
       Object.keys(errs).forEach(function (k) { errs[k].textContent = ''; });
-      [titleIn, idIn].forEach(function (i) { i.removeAttribute('aria-invalid'); });
+      errs.requires.classList.remove('e-error-info');
+      [titleIn, idIn, searchIn].forEach(function (i) { i.removeAttribute('aria-invalid'); });
     }
 
     function fail(key, msg, input) {
       errs[key].textContent = msg;
       if (input) { input.setAttribute('aria-invalid', 'true'); input.focus(); }
-      else if (key === 'requires') searchIn.focus();
+      else if (key === 'requires') { searchIn.setAttribute('aria-invalid', 'true'); searchIn.focus(); }
     }
 
     function save() {
@@ -920,6 +1029,7 @@
     if (dup) idIn.value = uniqueSlug(titleIn.value);
     refreshCat();
     refreshId();
+    refreshDescCount();
     renderPicker();
     statusWarn.hidden = !statusWarn.textContent;
     snapshot = values();
@@ -955,15 +1065,25 @@
     var store = S();
     if (!store) { util.toast('Data store is not ready yet.', 'error'); return; }
 
-    var st = { query: '', cats: new Set(), added: new Set() };
+    var st = { query: '', cats: new Set(), added: new Set(), hideAdded: false };
     var searchIn = el('input', {
       class: 'input e-lib-search', type: 'search', autocomplete: 'off',
       placeholder: 'Search the library…', 'aria-label': 'Search library'
     });
     var countEl = el('span', { class: 'e-hint e-lib-count', 'aria-live': 'polite' });
+    var hideBtn = el('button', {
+      type: 'button', class: 'e-fchip e-lib-hide', 'aria-pressed': 'false',
+      title: 'Hide techs that are already in your tree',
+      'on:click': function () {
+        st.hideAdded = !st.hideAdded;
+        hideBtn.setAttribute('aria-pressed', st.hideAdded ? 'true' : 'false');
+        hideBtn.classList.toggle('e-on', st.hideAdded);
+        render();
+      }
+    }, 'Hide added');
     var chipsRow = el('div', { class: 'e-lib-chips', role: 'group', 'aria-label': 'Filter by category' });
     var toolbar = el('div', { class: 'e-toolbar' },
-      el('div', { class: 'e-lib-searchrow' }, searchIn, countEl),
+      el('div', { class: 'e-lib-searchrow' }, searchIn, countEl, hideBtn),
       chipsRow
     );
     var list = el('div', { class: 'e-lib-list' });
@@ -986,7 +1106,25 @@
     ));
 
     function pool() {
-      return libraryEntries().filter(function (e) { return !store.get(e.id) || st.added.has(e.id); });
+      // Techs already in the tree stay visible (marked "In your tree") unless hidden.
+      return libraryEntries().filter(function (e) { return !st.hideAdded || !store.get(e.id); });
+    }
+
+    /** id -> [{id,title,lib}] of tree nodes / library techs that list id as a prerequisite. */
+    var unlockMap = {};
+    function buildUnlocks() {
+      unlockMap = {};
+      var seen = {};
+      function add(src, lib) {
+        (src.requires || []).forEach(function (r) {
+          var k = r + '>' + src.id;
+          if (seen[k]) return;
+          seen[k] = true;
+          (unlockMap[r] = unlockMap[r] || []).push({ id: src.id, title: src.title || src.id, lib: lib });
+        });
+      }
+      store.getAll().forEach(function (n) { add(n, false); });
+      libraryEntries().forEach(function (e) { if (!store.get(e.id)) add(e, true); });
     }
 
     function matches(e) {
@@ -998,10 +1136,11 @@
     }
 
     function renderChips(all) {
-      var counts = {};
+      var counts = {}, present = {};
       all.forEach(function (e) {
-        if (st.added.has(e.id)) return;
         var k = util.catOf(e).key;
+        present[k] = true;
+        if (store.get(e.id)) return;
         counts[k] = (counts[k] || 0) + 1;
       });
       chipsRow.textContent = '';
@@ -1010,7 +1149,7 @@
         'on:click': function () { st.cats.clear(); render(); }
       }, 'All'));
       categories().forEach(function (c) {
-        if (!counts[c.key] && !st.cats.has(c.key)) return;
+        if (!present[c.key] && !st.cats.has(c.key)) return;
         var on = st.cats.has(c.key);
         chipsRow.appendChild(el('button', {
           type: 'button', class: 'e-fchip' + (on ? ' e-on' : ''), 'aria-pressed': on ? 'true' : 'false',
@@ -1025,7 +1164,7 @@
 
     function card(e) {
       var cat = util.catOf(e);
-      var added = st.added.has(e.id) && !!store.get(e.id);
+      var added = !!store.get(e.id);
       var reqs = Array.isArray(e.requires) ? e.requires : [];
       var libIds = {};
       libraryEntries().forEach(function (x) { libIds[x.id] = true; });
@@ -1054,10 +1193,25 @@
           !have ? el('span', { class: 'e-sr', text: ' (missing)' }) : null));
       });
 
+      var unl = unlockMap[e.id] || [];
+      var unlBox = null;
+      if (unl.length) {
+        unlBox = el('div', { class: 'e-card-reqs e-card-unl' },
+          el('span', { class: 'e-card-reqs-label', text: 'Unlocks' }));
+        unl.slice(0, 4).forEach(function (u) {
+          unlBox.appendChild(el('span', {
+            class: 'e-req e-req-unl' + (u.lib ? ' e-req-lib' : ''),
+            title: u.lib ? 'Library tech (not in your tree yet)' : 'In your tree'
+          }, el('span', { class: 'e-req-mark', 'aria-hidden': 'true', text: u.lib ? '📚' : '→' }), u.title,
+            u.lib ? el('span', { class: 'e-sr', text: ' (library)' }) : null));
+        });
+        if (unl.length > 4) unlBox.appendChild(el('span', { class: 'e-hint', text: '+' + (unl.length - 4) + ' more' }));
+      }
+
       var actions;
       if (added) {
         actions = el('div', { class: 'e-card-actions' },
-          el('span', { class: 'e-added', text: '✓ Added' }),
+          el('span', { class: 'e-added', text: '✓ In your tree' }),
           el('button', {
             type: 'button', class: 'btn btn-ghost btn-sm', 'on:click': function () {
               close();
@@ -1087,6 +1241,7 @@
         ),
         e.description ? el('p', { class: 'e-card-desc', text: e.description }) : null,
         reqBox,
+        unlBox,
         actions
       );
     }
@@ -1097,18 +1252,21 @@
       var all = pool();
       var shown = all.filter(matches);
       var addable = shown.filter(function (e) { return !store.get(e.id); });
+      buildUnlocks();
       renderChips(all);
       list.textContent = '';
-      var remaining = all.filter(function (e) { return !store.get(e.id); }).length;
-      countEl.textContent = shown.length + ' shown · ' + remaining + ' available';
+      var lib = libraryEntries();
+      var remaining = lib.filter(function (e) { return !store.get(e.id); }).length;
+      countEl.textContent = shown.length + ' shown · ' + remaining + ' available · ' + (lib.length - remaining) + ' in tree';
       addAllBtn.textContent = 'Add all shown' + (addable.length ? ' (' + addable.length + ')' : '');
       addAllBtn.disabled = !addable.length;
 
-      if (!libraryEntries().length) {
+      if (!lib.length) {
         list.appendChild(el('div', { class: 'e-empty' }, el('div', { class: 'e-empty-icon', text: '📚' }), 'The library is empty.'));
       } else if (!all.length) {
         list.appendChild(el('div', { class: 'e-empty' }, el('div', { class: 'e-empty-icon', text: '🎉' }),
-          'Every library tech is already in your tree.'));
+          'Every library tech is already in your tree.',
+          el('button', { type: 'button', class: 'btn btn-ghost btn-sm', 'on:click': function () { hideBtn.click(); } }, 'Show added techs')));
       } else if (!shown.length) {
         list.appendChild(el('div', { class: 'e-empty' }, el('div', { class: 'e-empty-icon', text: '🔭' }),
           'No techs match your filters.',
@@ -1123,7 +1281,10 @@
         categories().forEach(function (c) {
           var g = groups[c.key];
           if (!g) return;
-          g.sort(function (a, b) { return String(a.title).localeCompare(String(b.title)); });
+          g.sort(function (a, b) {
+            return (store.get(a.id) ? 1 : 0) - (store.get(b.id) ? 1 : 0) ||
+              String(a.title).localeCompare(String(b.title));
+          });
           list.appendChild(el('section', { class: 'e-group', style: { '--e-c': c.color } },
             el('h3', { class: 'e-group-title' }, dot(c), c.label, el('span', { class: 'e-group-n', text: String(g.length) })),
             el('div', { class: 'e-cards' }, g.map(card))

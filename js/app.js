@@ -241,33 +241,92 @@
   /* ---------------- small app modal ---------------- */
   /** Shows a modal with given content and buttons. buttons: [{text, value, class}] → Promise<value|null>
    *  The returned promise carries a `.close(value)` method so body controls can close it. */
+  var FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), ' +
+    'textarea:not([disabled]), [tabindex]:not([tabindex="-1"]), [contenteditable="true"]';
+
+  /** Visible, tabbable elements inside root (in DOM order). */
+  function focusablesIn(root) {
+    if (!root) return [];
+    return Array.prototype.filter.call(root.querySelectorAll(FOCUSABLE), function (n) {
+      if (n.closest('[hidden], [inert]')) return false;
+      return !!(n.offsetWidth || n.offsetHeight || n.getClientRects().length);
+    });
+  }
+
+  /** Keeps Tab / Shift+Tab cycling inside root. Returns true when the event was handled. */
+  function trapTab(e, root) {
+    if (e.key !== 'Tab' || !root) return false;
+    var items = focusablesIn(root);
+    if (!items.length) { e.preventDefault(); root.focus(); return true; }
+    var first = items[0], last = items[items.length - 1];
+    var active = document.activeElement;
+    var inside = root.contains(active);
+    if (e.shiftKey && (active === first || !inside || active === root)) {
+      e.preventDefault(); last.focus(); return true;
+    }
+    if (!e.shiftKey && (active === last || !inside)) {
+      e.preventDefault(); first.focus(); return true;
+    }
+    return false;
+  }
+
+  /** Moves focus back to el if it's still in the document and focusable; otherwise to a sensible fallback. */
+  function restoreFocus(target) {
+    var ok = target && target !== document.body && typeof target.focus === 'function' &&
+      document.contains(target) && !target.closest('[hidden], [inert]') && !target.disabled;
+    try {
+      if (ok) { target.focus({ preventScroll: true }); if (document.activeElement === target) return; }
+    } catch (err) { /* ignore */ }
+    // fallback: the more-menu button (most modals are opened from there) or the graph
+    var fb = (dom.moreBtn && dom.moreBtn.offsetParent) ? dom.moreBtn : document.getElementById('graph');
+    if (fb && typeof fb.focus === 'function') { try { fb.focus({ preventScroll: true }); } catch (err) { /* ignore */ } }
+  }
+
+  var modalStack = [];
+
   function appModal(title, bodyNodes, buttons, opts) {
     opts = opts || {};
     var closeFn = null;
     var promise = new Promise(function (resolve) {
       var prevFocus = document.activeElement;
       var done = false;
-      var backdrop;
+      var backdrop, dialog;
+      var entry = {};
       var close = function (value) {
         if (done) return;
         done = true;
         document.removeEventListener('keydown', onKey, true);
+        document.removeEventListener('focusin', onFocusIn, true);
+        modalStack = modalStack.filter(function (m) { return m !== entry; });
         backdrop.remove();
-        if (prevFocus && typeof prevFocus.focus === 'function' && document.contains(prevFocus)) prevFocus.focus();
+        // only restore when this was the top-most modal (a stacked modal restores into the one below it)
+        if (!document.querySelector('dialog[open]')) restoreFocus(prevFocus);
         resolve(value);
       };
       closeFn = close;
+      var isTop = function () { return modalStack[modalStack.length - 1] === entry; };
       var onKey = function (e) {
+        // a confirm dialog on top of this modal handles its own keys
+        if (document.querySelector('dialog[open]') || !isTop()) return;
+        if (e.key === 'Tab') { trapTab(e, dialog); return; }
         if (e.key !== 'Escape') return;
-        // a confirm dialog on top of this modal handles its own Escape
-        if (document.querySelector('dialog[open]')) return;
         e.preventDefault(); e.stopPropagation(); close(null);
+      };
+      var onFocusIn = function (e) {
+        if (!isTop() || document.querySelector('dialog[open]')) return;
+        if (dialog.contains(e.target)) return;
+        var items = focusablesIn(dialog);
+        (items[0] || dialog).focus();
       };
       var btnEls = (buttons || [{ text: 'Close', value: null, class: 'btn btn-primary' }]).map(function (b) {
         return el('button', { type: 'button', class: b.class || 'btn', 'on:click': function () { close(b.value); } }, b.text);
       });
-      var dialog = el('div', { class: 'app-modal' + (opts.className ? ' ' + opts.className : ''), role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
-        el('h2', { text: title }),
+      var titleId = util.uid('app-modal-title');
+      dialog = el('div', {
+        class: 'app-modal' + (opts.className ? ' ' + opts.className : ''), role: 'dialog', 'aria-modal': 'true',
+        'aria-labelledby': titleId, tabindex: '-1'
+      },
+        el('h2', { id: titleId, text: title }),
         bodyNodes,
         el('div', { class: 'app-modal-actions' }, btnEls));
       backdrop = el('div', {
@@ -275,7 +334,9 @@
         'on:mousedown': function (e) { if (e.target === backdrop) close(null); }
       }, dialog);
       document.body.appendChild(backdrop);
+      modalStack.push(entry);
       document.addEventListener('keydown', onKey, true);
+      document.addEventListener('focusin', onFocusIn, true);
       var primary = btnEls[btnEls.length - 1];
       if (primary) primary.focus();
     });
@@ -354,6 +415,12 @@
   }
 
   function boot() {
+    // Stop a file dropped outside the panel from navigating the app window to that file.
+    ['dragover', 'drop'].forEach(function (t) {
+      window.addEventListener(t, function (e) {
+        if (!e.defaultPrevented && e.dataTransfer && Array.prototype.indexOf.call(e.dataTransfer.types || [], 'Files') >= 0) e.preventDefault();
+      });
+    });
     dom.title = $('app-title');
     dom.search = $('search');
     dom.searchWrap = document.querySelector('.app-search');
@@ -365,15 +432,24 @@
     dom.moreMenu = $('more-menu');
     dom.importFile = $('import-file');
 
-    ['store', 'graph', 'panel', 'editor'].forEach(function (name) { safeInit(name); });
+    // store.init() may emit seed:refreshed, so listen before the modules start
+    bus.on('seed:refreshed', onSeedRefreshed);
+
+    safeInit('store');
+    // attachments.js (Round 3) has no required init(); call it if it offers one, before panel/editor start
+    if (PSP.attachments && typeof PSP.attachments.init === 'function') safeInit('attachments', true);
+    ['graph', 'panel', 'editor'].forEach(function (name) { safeInit(name); });
     ['files', 'timeline', 'portfolio'].forEach(function (name) { safeInit(name, true); });
 
     var steps = [setupTitle, setupButtonLabels, setupSearch, setupFilter, setupStats, setupLegend,
-      setupButtons, setupHistory, setupMoreMenu, setupMenusDismiss, setupKeyboard, setupToasts, setupBus];
+      setupButtons, setupHistory, setupMoreMenu, setupMenusDismiss, setupKeyboard, setupToasts, setupConfirmFocus,
+      setupBus, renderEmptyState];
     steps.forEach(function (fn) {
       try { fn(); } catch (err) { console.error('[PSP.app] setup step failed:', err); }
     });
 
+    booted = true;
+    flushSeedToast();
     welcome();
     registerSW();
   }
@@ -817,9 +893,9 @@
   function setupLegend() {
     if (!dom.legend) return;
     var pref = lsGet(LEGEND_KEY);
-    // no saved preference (first run): start collapsed below 1100px so the legend doesn't bury the tree
-    var narrow = window.matchMedia && window.matchMedia('(max-width: 1099.98px), (max-height: 560px)').matches;
-    if (pref === '1' || (pref == null && narrow)) dom.legend.classList.add('collapsed');
+    // small viewports: always start collapsed so the legend doesn't bury the tree (every load, not just first run)
+    var small = window.matchMedia && window.matchMedia('(max-width: 1099.98px), (max-height: 759.98px)').matches;
+    if (small || pref === '1') dom.legend.classList.add('collapsed');
     renderLegend();
   }
 
@@ -887,8 +963,20 @@
   function doExport() {
     if (!hasStore()) return;
     try {
+      var name = 'petro-space-program-techtree-' + util.today() + '.json';
+      if (PSP.files && typeof PSP.files.serialize === 'function') {
+        // includes log images when PSP.attachments is available
+        Promise.resolve(PSP.files.serialize()).then(function (text) {
+          download(name, text, 'application/json');
+          util.toast('Tree exported as JSON.', 'success');
+        }).catch(function (err) {
+          console.error(err);
+          util.toast('Export failed: ' + (err && err.message || err), 'error');
+        });
+        return;
+      }
       var json = PSP.store.exportJSON();
-      download('petro-space-program-techtree-' + util.today() + '.json', json, 'application/json');
+      download(name, json, 'application/json');
       util.toast('Tree exported as JSON.', 'success');
     } catch (err) {
       console.error(err);
@@ -933,7 +1021,12 @@
         { text: 'Merge', value: 'merge', class: 'btn btn-primary' }
       ]).then(function (mode) {
         if (!mode) return;
-        var res = PSP.store.importData(data, mode) || {};
+        if (PSP.files && typeof PSP.files.importText === 'function') {
+          return Promise.resolve(PSP.files.importText(data, file.name, mode, true)).then(function (r) { return finish(r || {}); });
+        }
+        return finish(PSP.store.importData(data, mode) || {});
+      }).then(function () {});
+      function finish(res) {
         var msg = (mode === 'replace' ? 'Tree replaced' : 'Merged') + ': ' +
           (res.added || 0) + ' added, ' + (res.updated || 0) + ' updated';
         if (res.skipped) msg += ', ' + res.skipped + ' skipped (invalid)';
@@ -942,7 +1035,7 @@
         renderTitle();
         bus.emit('node:select', { id: null });
         bus.emit('view:fit', {});
-      });
+      }
     }).catch(function (err) {
       console.warn('[PSP.app] import failed:', err);
       var m = String(err && err.message ? err.message : err);
@@ -1173,6 +1266,71 @@
     modal = appModal('Restore backup', body, null, { className: 'app-modal-wide' });
   }
 
+  /* ---------------- seed refresh / image cleanup ---------------- */
+  function plural(n, word) { return n + ' ' + word + (n === 1 ? '' : 's'); }
+
+  function refreshSeedText() {
+    if (!hasStore() || typeof PSP.store.refreshSeedText !== 'function') {
+      util.toast('Refreshing tech descriptions isn’t available in this build.', 'warn');
+      return;
+    }
+    var res;
+    try { res = PSP.store.refreshSeedText() || {}; } catch (err) {
+      console.error(err);
+      util.toast('Could not refresh tech descriptions: ' + err.message, 'error');
+      return;
+    }
+    var updated = res.updated | 0, added = res.added | 0;
+    if (!updated && !added) {
+      util.toast('All built-in tech descriptions are already up to date.', 'info');
+      return;
+    }
+    var parts = [];
+    if (updated) parts.push(plural(updated, 'tech') + ' updated');
+    if (added) parts.push(plural(added, 'new tech') + ' added');
+    util.toast('Tech descriptions refreshed: ' + parts.join(', ') + '. Your own edits were kept.', 'success');
+  }
+
+  function cleanupImages() {
+    var att = PSP.attachments;
+    if (!att || typeof att.gc !== 'function') {
+      util.toast('Image attachments aren’t available in this build.', 'warn');
+      return;
+    }
+    util.confirm('Delete stored images that no log entry uses anymore?\n\n' +
+      'Images from entries you might still bring back with Undo will be gone for good.', { okText: 'Clean up' })
+      .then(function (ok) {
+        if (!ok) return null;
+        return Promise.resolve(att.gc()).then(function (count) {
+          count = count | 0;
+          util.toast(count ? 'Removed ' + plural(count, 'unused image') + '.' : 'No unused images found.', count ? 'success' : 'info');
+        });
+      })
+      .catch(function (err) {
+        console.error(err);
+        util.toast('Image cleanup failed: ' + (err && err.message ? err.message : err), 'error');
+      });
+  }
+
+  /* seed:refreshed fires from store.init() during boot: hold the toast until the UI is up */
+  var booted = false;
+  var pendingSeed = null;
+  function onSeedRefreshed(p) {
+    p = p || {};
+    if ((p.updated | 0) <= 0 && (p.added | 0) <= 0) return;
+    pendingSeed = p;
+    if (booted) flushSeedToast();
+  }
+  function flushSeedToast() {
+    if (!pendingSeed) return;
+    var p = pendingSeed;
+    pendingSeed = null;
+    var updated = p.updated | 0, added = p.added | 0;
+    var msg = updated ? 'Updated ' + plural(updated, 'tech description') : '';
+    if (added) msg += (msg ? ' · ' : '') + 'Added ' + plural(added, 'new tech');
+    setTimeout(function () { util.toast(msg, 'info'); }, 900);
+  }
+
   /* ---------------- more menu ---------------- */
   function setupMoreMenu() {
     var m = dom.moreMenu;
@@ -1232,7 +1390,13 @@
     m.appendChild(item('📚', 'Suggestion library', function () { bus.emit('library:open', {}); }, { compact: 'app-compact-lib', kbd: 'L' }));
     m.appendChild(item('🗓️', 'Log timeline', openTimeline, { kbd: 'T', disabled: !PSP.timeline }));
     m.appendChild(item('🌐', 'Export portfolio page', exportPortfolio, { disabled: !PSP.portfolio }));
+
+    // Data upkeep
+    m.appendChild(sep());
+    m.appendChild(heading('Data'));
     m.appendChild(item('🕘', 'Restore backup…', showBackups, { disabled: !(hasStore() && typeof PSP.store.listBackups === 'function') }));
+    m.appendChild(item('🔄', 'Refresh tech descriptions', refreshSeedText, { disabled: !(hasStore() && typeof PSP.store.refreshSeedText === 'function') }));
+    m.appendChild(item('🧹', 'Clean up unused images', cleanupImages, { disabled: !(PSP.attachments && typeof PSP.attachments.gc === 'function') }));
 
     m.appendChild(sep());
     m.appendChild(item('⌨️', 'Keyboard shortcuts', showShortcuts, { kbd: '?' }));
@@ -1359,6 +1523,7 @@
     bus.on('state:changed', function (p) {
       renderStats();
       renderLegend();
+      try { renderEmptyState(); } catch (err) { console.error(err); }
       if (p && (p.reason === 'import' || p.reason === 'reset' || p.reason === 'update' || p.reason === 'undo' ||
         p.reason === 'redo' || p.reason === 'batch' || !p.reason)) renderTitle();
       // fallback for stores that don't emit history:changed
@@ -1367,28 +1532,132 @@
     });
   }
 
-  /* ---------------- first run / service worker ---------------- */
+  /* ---------------- confirm dialog: focus trap + restore ---------------- */
+  function setupConfirmFocus() {
+    var dlg = $('confirm-dialog');
+    if (!dlg) return;
+    dlg.setAttribute('aria-modal', 'true');
+    var msg = dlg.querySelector('.confirm-msg');
+    if (msg) {
+      if (!msg.id) msg.id = 'confirm-dialog-msg';
+      dlg.setAttribute('aria-describedby', msg.id);
+      dlg.setAttribute('aria-label', 'Confirm');
+    }
+    // remember the last element focused outside the dialog (core focuses OK right after showModal)
+    var lastOutside = null;
+    document.addEventListener('focusin', function (e) {
+      if (!dlg.contains(e.target)) lastOutside = e.target;
+    }, true);
+    var opener = null;
+    if (typeof MutationObserver === 'function') {
+      new MutationObserver(function () {
+        if (dlg.open && !opener) opener = lastOutside || null;
+      }).observe(dlg, { attributes: true, attributeFilter: ['open'] });
+    }
+    dlg.addEventListener('keydown', function (e) { trapTab(e, dlg); });
+    dlg.addEventListener('close', function () {
+      var target = opener;
+      opener = null;
+      // let the browser's own restoration happen first, then fix it up if focus landed nowhere useful
+      setTimeout(function () {
+        var a = document.activeElement;
+        if (a && a !== document.body && !dlg.contains(a) && document.contains(a)) return;
+        var backs = document.querySelectorAll('.app-modal-backdrop .app-modal');
+        var top = backs.length ? backs[backs.length - 1] : null;
+        if (top && (!target || !top.contains(target))) {
+          var items = focusablesIn(top);
+          (items[items.length - 1] || top).focus();
+          return;
+        }
+        restoreFocus(target);
+      }, 0);
+    });
+  }
+
+  /* ---------------- empty state ---------------- */
+  function renderEmptyState() {
+    var wrap = $('graph-wrap');
+    if (!wrap) return;
+    var empty = hasStore() && allNodes().length === 0;
+    if (!empty) {
+      if (dom.empty) { dom.empty.remove(); dom.empty = null; }
+      document.body.classList.remove('app-is-empty');
+      return;
+    }
+    document.body.classList.add('app-is-empty');
+    hideOnboarding();
+    if (dom.empty && dom.empty.isConnected) return;
+    var hasLib = Array.isArray(PSP.LIBRARY) && PSP.LIBRARY.length > 0;
+    var hasSeed = Array.isArray(PSP.SEED) && PSP.SEED.length > 0 && typeof PSP.store.resetToSeed === 'function';
+    dom.empty = el('section', { class: 'app-empty', role: 'region', 'aria-label': 'Your tree is empty' },
+      el('div', { class: 'app-empty-icon', 'aria-hidden': 'true', text: '🛰️' }),
+      el('h2', { class: 'app-empty-title', text: 'Your tech tree is empty' }),
+      el('p', { class: 'app-empty-text', text: 'Start from scratch with your own techs, bring back the built-in rocketry tree, or pick techs from the suggestion library.' }),
+      el('div', { class: 'app-empty-actions' },
+        el('button', { type: 'button', class: 'btn btn-primary', 'on:click': function () { bus.emit('node:new', {}); } }, '＋ Add tech'),
+        hasSeed ? el('button', {
+          type: 'button', class: 'btn', 'on:click': function () {
+            try {
+              PSP.store.resetToSeed();
+              renderTitle();
+              bus.emit('view:fit', {});
+              util.toast('Built-in tree restored.', 'success');
+            } catch (err) {
+              console.error(err);
+              util.toast('Could not restore the built-in tree: ' + err.message, 'error');
+            }
+          }
+        }, '↺ Restore built-in tree') : null,
+        hasLib ? el('button', { type: 'button', class: 'btn btn-ghost', 'on:click': function () { bus.emit('library:open', {}); } }, '📚 Open library') : null));
+    wrap.appendChild(dom.empty);
+  }
+
+  /* ---------------- first run onboarding / service worker ---------------- */
+  var onboard = { el: null, off: null };
+
+  function hideOnboarding() {
+    var card = onboard.el;
+    if (!card) return;
+    onboard.el = null;
+    if (onboard.off) { onboard.off(); onboard.off = null; }
+    card.classList.remove('show');
+    setTimeout(function () { card.remove(); }, 260);
+  }
+
   function welcome() {
     if (lsGet(WELCOME_KEY)) return;
+    if (hasStore() && allNodes().length === 0) return; // the empty-state card already guides the user
+    var wrap = $('graph-wrap');
+    if (!wrap) return;
     lsSet(WELCOME_KEY, util.today());
-    var root = $('toasts');
-    if (!root) return;
-    var t = el('div', { class: 'toast toast-info', role: 'status' },
-      el('strong', { text: 'Welcome to your tech tree! 🚀' }),
-      '\nClick a tech to open it, unlock it when you’ve mastered it, and log your builds, flights and tests. ' +
-      'Double-click a tech to edit it, or press N to add your own.');
-    var dismiss = function () {
-      t.classList.remove('show');
-      setTimeout(function () { t.remove(); }, 300);
+    var card = el('div', { class: 'app-onboard', role: 'note', 'aria-label': 'Getting started' },
+      el('span', { class: 'app-onboard-icon', 'aria-hidden': 'true', text: '🚀' }),
+      el('div', { class: 'app-onboard-text' },
+        el('strong', { text: 'Welcome to your tech tree' }),
+        el('span', { text: 'Click a tech to open it and log your work · double-click to edit · N adds your own.' })),
+      el('button', {
+        type: 'button', class: 'app-onboard-close', 'aria-label': 'Dismiss', title: 'Dismiss',
+        'on:click': function () { hideOnboarding(); }
+      }, '×'));
+    onboard.el = card;
+    wrap.appendChild(card);
+    requestAnimationFrame(function () { requestAnimationFrame(function () { card.classList.add('show'); }); });
+    // disappears on the first real interaction with the app (but give the user a moment to see it)
+    var armed = false;
+    var armTimer = setTimeout(function () { armed = true; }, 700);
+    var onAny = function (e) {
+      if (!armed || !onboard.el) return;
+      if (e.type === 'keydown' && /^(Shift|Control|Alt|Meta|CapsLock|Tab)$/.test(e.key)) return;
+      hideOnboarding();
     };
-    t.style.cursor = 'pointer';
-    t.title = 'Click to dismiss';
-    t.addEventListener('click', dismiss);
-    setTimeout(function () {
-      root.appendChild(t);
-      requestAnimationFrame(function () { t.classList.add('show'); });
-      setTimeout(dismiss, 10000);
-    }, 600);
+    var evts = ['pointerdown', 'keydown', 'wheel'];
+    evts.forEach(function (t) { document.addEventListener(t, onAny, { capture: true, passive: true }); });
+    var unsub = bus.on('node:select', function (p) { if (armed && p && p.id) hideOnboarding(); });
+    onboard.off = function () {
+      clearTimeout(armTimer);
+      evts.forEach(function (t) { document.removeEventListener(t, onAny, { capture: true, passive: true }); });
+      if (typeof unsub === 'function') unsub();
+    };
   }
 
   function registerSW() {

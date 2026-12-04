@@ -2,7 +2,9 @@
 /**
  * Petro Space Program — single-file build (zero dependencies).
  *
- * Reads index.html and produces dist/PetroSpaceProgram.html with:
+ * Reads index.html and produces dist/PetroSpaceProgram.html. Nothing is hardcoded: every file
+ * is discovered from index.html's own <link>/<script>/<img> tags, in document order, so a new
+ * module only needs its <script src> added to index.html. Output:
  *   - every <link rel="stylesheet" href> inlined as <style>
  *   - every <script src> inlined as <script> (with "</script" escaped)
  *   - local images/icons (favicon, brand logo, CSS url(...)) inlined as data: URIs
@@ -11,7 +13,7 @@
  *
  * Usage: node tools/build.mjs
  */
-import { readFileSync, writeFileSync, mkdirSync, existsSync, statSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, existsSync, statSync, readdirSync } from 'node:fs';
 import { dirname, resolve, relative, extname, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -122,12 +124,27 @@ function checkServiceWorkerShell(html) {
   if (gone.length) console.warn(`  ! sw.js APP_SHELL lists files that don't exist: ${gone.join(', ')}`);
 }
 
-const stats = { styles: 0, scripts: 0, images: 0, dropped: 0 };
+const stats = { styles: 0, scripts: 0, images: 0, dropped: 0, scriptList: [], styleList: [] };
+
+/** Warn about js/ and css/ files that exist but index.html never loads (forgotten <script>/<link>). */
+function checkUnreferenced(html) {
+  const refs = new Set();
+  html.replace(/\s(?:src|href)\s*=\s*["']?([^"'\s>]+)/gi, (_, u) => { refs.add(u.replace(/^\.\//, '')); return _; });
+  for (const dir of ['js', 'css']) {
+    const abs = join(ROOT, dir);
+    if (!existsSync(abs)) continue;
+    for (const f of readdirSync(abs)) {
+      if (!/\.(?:js|css)$/i.test(f)) continue;
+      if (!refs.has(`${dir}/${f}`)) console.warn(`  ! ${dir}/${f} exists but index.html does not reference it (not included in the build).`);
+    }
+  }
+}
 
 function build() {
   if (!existsSync(SRC_HTML)) fail(`index.html not found at ${SRC_HTML}`);
   let html = readText(SRC_HTML);
   checkServiceWorkerShell(html);
+  checkUnreferenced(html);
 
   // 1) Drop the manifest link (and any service-worker-only hints).
   html = html.replace(/[ \t]*<link\b[^>]*\brel\s*=\s*["']?manifest["']?[^>]*>[ \t]*\r?\n?/gi, '');
@@ -141,6 +158,7 @@ function build() {
       const abs = resolveLocal(href, ROOT, 'index.html');
       const css = inlineCssUrls(readText(abs), abs).replace(/<\/style/gi, '<\\/style');
       stats.styles++;
+      stats.styleList.push(href);
       const media = getAttr(tag, 'media');
       return `${indent}<style data-src="${href}"${media ? ` media="${media}"` : ''}>\n${css}\n${indent}</style>`;
     }
@@ -175,9 +193,15 @@ function build() {
     const src = getAttr(attrs, 'src');
     if (!src || isExternal(src)) return whole;
     const abs = resolveLocal(src, ROOT, 'index.html');
-    const js = readText(abs).replace(/<\/script/gi, '<\\/script');
+    // "</script" would end the inline block early; "<\/script" is equivalent inside JS strings,
+    // regexes and comments. "<!--" can flip the HTML parser into the "script data escaped"
+    // state, and no rewrite is safe in every JS context, so only warn about it.
+    const src0 = readText(abs);
+    if (src0.includes('<!--')) console.warn(`  ! ${relative(ROOT, abs)} contains "<!--"; write it as '<' + '!--' to keep the inlined build safe.`);
+    const js = src0.replace(/<\/script/gi, '<\\/script');
     const rest = attrs.replace(/\s(?:src|defer|async)(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?/gi, '');
     stats.scripts++;
+    stats.scriptList.push(src);
     let prefix = '';
     if (first) {
       first = false;
@@ -209,6 +233,8 @@ function build() {
   console.log(`✔ Built ${relative(ROOT, OUT_FILE)}`);
   console.log(`  ${stats.styles} stylesheet(s), ${stats.scripts} script(s), ${stats.images} image(s) inlined` +
     (stats.dropped ? `; ${stats.dropped} home-screen icon link(s) dropped` : ''));
+  console.log(`  CSS: ${stats.styleList.join(', ')}`);
+  console.log(`  JS : ${stats.scriptList.join(', ')}`);
   console.log(`  Output size: ${kb} KB (${bytes.toLocaleString('en-US')} bytes)`);
   console.log('  This file is fully self-contained — copy it anywhere and open it in a browser.');
 }

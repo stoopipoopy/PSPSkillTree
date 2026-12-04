@@ -20,7 +20,159 @@
   /* ---------------- helpers ---------------- */
 
   function blankDraft() {
-    return { date: util.today(), title: '', body: '', links: '' };
+    return { date: util.today(), title: '', body: '', links: '', attachments: [], newIds: [], pending: 0 };
+  }
+
+  /* ---------------- attachments (guarded: PSP.attachments may be absent) ---------------- */
+
+  var MAX_ATT = 12;
+  var urlCache = {};      // attachment id -> Promise<objectURL|null> (thumbnails shown in the panel)
+  var usedUrls = {};      // ids rendered in the current render pass
+  var imgObserver = null;
+
+  function att() { return PSP.attachments || null; }
+
+  function attList(entry) {
+    return (Array.isArray(entry && entry.attachments) ? entry.attachments : [])
+      .filter(function (a) { return a && a.id; });
+  }
+
+  function cloneAtts(list) {
+    return attList({ attachments: list }).map(function (a) { return Object.assign({}, a); });
+  }
+
+  /** Revoke cached object URLs that the latest render no longer shows (all of them when `all`). */
+  function sweepUrls(all) {
+    Object.keys(urlCache).forEach(function (id) {
+      if (!all && usedUrls[id]) return;
+      var p = urlCache[id];
+      delete urlCache[id];
+      p.then(function (u) { if (u) URL.revokeObjectURL(u); });
+    });
+  }
+
+  function loadThumb(img, tile, id) {
+    var A = att();
+    if (!A) return;
+    if (!urlCache[id]) urlCache[id] = A.getURL(id, true).catch(function () { return null; });
+    urlCache[id].then(function (u) {
+      if (!img.isConnected) return;
+      if (!u) { tile.classList.add('p-att-missing'); tile.title = 'Image not found on this computer'; return; }
+      img.src = u;
+    });
+  }
+
+  function lazyThumb(img, tile, id) {
+    usedUrls[id] = true;
+    if (urlCache[id] || typeof IntersectionObserver !== 'function' || !root) { loadThumb(img, tile, id); return; }
+    if (!imgObserver) {
+      imgObserver = new IntersectionObserver(function (items) {
+        items.forEach(function (it) {
+          if (!it.isIntersecting) return;
+          imgObserver.unobserve(it.target);
+          var t = it.target;
+          loadThumb(t.querySelector('img'), t, t.dataset.att);
+        });
+      }, { root: root, rootMargin: '200px' });
+    }
+    tile.dataset.att = id;
+    imgObserver.observe(tile);
+  }
+
+  function attTile(list, i, pk, extra) {
+    var a = list[i];
+    var img = el('img', { alt: a.name || 'Attached image', draggable: 'false' });
+    var tile = el('button', {
+      type: 'button', class: 'p-att-thumb', dataset: { pk: pk },
+      title: (a.name || 'Image') + (att() ? ' — click to view' : ' (image viewer unavailable)'),
+      'aria-label': 'View image ' + (a.name || (i + 1)),
+      'on:click': function () {
+        var A = att();
+        if (!A) { util.toast('Image attachments are not available.', 'warn'); return; }
+        A.openLightbox(list, i, {
+          onClose: function () {
+            if (document.activeElement && document.activeElement !== document.body) return;
+            restoreFocus({ key: pk });
+          }
+        });
+      }
+    }, img);
+    if (list.length === 1 && a.w && a.h) tile.style.aspectRatio = Math.max(0.6, Math.min(3, a.w / a.h)).toFixed(3);
+    if (att()) lazyThumb(img, tile, a.id);
+    else tile.classList.add('p-att-missing');
+    return extra ? el('li', { class: 'p-att-item' }, tile, extra) : el('li', { class: 'p-att-item' }, tile);
+  }
+
+  function draftLive(d) {
+    return isOpen && ((ui.adding && ui.addDraft === d) || ui.editDraft === d);
+  }
+
+  /** Delete blobs uploaded into a draft that is being thrown away (they were never referenced by the store). */
+  function discardDraft(d) {
+    if (!d || !d.newIds || !d.newIds.length) return;
+    var A = att();
+    var ids = d.newIds.splice(0);
+    if (A) ids.forEach(function (id) { A.unpin && A.unpin(id); A.remove(id).catch(function () {}); });
+  }
+
+  function commitDraftIds(d) {
+    var A = att();
+    if (d && d.newIds && A && A.unpin) d.newIds.forEach(function (id) { A.unpin(id); });
+    if (d && d.newIds) d.newIds = [];
+  }
+
+  function addFiles(draft, files) {
+    var A = att();
+    if (!A) { util.toast('Image attachments are not available in this build.', 'warn'); return; }
+    var all = Array.prototype.slice.call(files || []);
+    var imgs = all.filter(function (f) { return f && /^image\//i.test(f.type || ''); });
+    if (!imgs.length) { if (all.length) util.toast('Only image files can be attached.', 'warn'); return; }
+    if (imgs.length < all.length) util.toast('Skipped ' + plural(all.length - imgs.length, 'non-image file') + '.', 'warn');
+    var room = MAX_ATT - draft.attachments.length - (draft.pending || 0);
+    if (room <= 0) { util.toast('An entry can hold at most ' + MAX_ATT + ' images.', 'warn'); return; }
+    if (imgs.length > room) {
+      util.toast('Only ' + plural(room, 'more image') + ' fit (max ' + MAX_ATT + ' per entry).', 'warn');
+      imgs = imgs.slice(0, room);
+    }
+    draft.pending = (draft.pending || 0) + imgs.length;
+    render();
+    var failed = 0, lastErr = null;
+    imgs.reduce(function (p, f) {
+      return p.then(function () {
+        return A.add(f).then(function (meta) {
+          if (draftLive(draft)) {
+            draft.attachments.push(meta);
+            draft.newIds.push(meta.id);
+            if (A.pin) A.pin(meta.id);
+          } else {
+            A.remove(meta.id).catch(function () {});
+          }
+        }, function (err) { failed++; lastErr = err; }).then(function () {
+          draft.pending = Math.max(0, draft.pending - 1);
+          if (draftLive(draft)) render();
+        });
+      });
+    }, Promise.resolve()).then(function () {
+      if (failed) util.toast('Could not attach ' + plural(failed, 'image') + ': ' + errMsg(lastErr), 'error');
+    });
+  }
+
+  function filesFromTransfer(dt) {
+    if (!dt) return [];
+    var out = [];
+    if (dt.items && dt.items.length) {
+      for (var i = 0; i < dt.items.length; i++) {
+        var it = dt.items[i];
+        if (it.kind === 'file') { var f = it.getAsFile(); if (f) out.push(f); }
+      }
+    } else if (dt.files) {
+      out = Array.prototype.slice.call(dt.files);
+    }
+    return out;
+  }
+
+  function hasFiles(dt) {
+    return !!(dt && dt.types && Array.prototype.indexOf.call(dt.types, 'Files') >= 0);
   }
 
   function freshUi() {
@@ -262,7 +414,9 @@
     var hadFocus = root.contains(document.activeElement);
     isOpen = false;
     currentId = null;
+    discardDraft(ui.addDraft); discardDraft(ui.editDraft);
     ui = freshUi();
+    sweepUrls(true);
     root.classList.remove('open');
     root.setAttribute('inert', '');
     root.setAttribute('aria-hidden', 'true');
@@ -277,7 +431,7 @@
     if (!root) return;
     if (!getNode(id)) { if (isOpen) hide(); return; }
     var switching = id !== currentId;
-    if (switching) ui = freshUi();
+    if (switching) { discardDraft(ui.addDraft); discardDraft(ui.editDraft); ui = freshUi(); }
     currentId = id;
     show();
     render();
@@ -306,6 +460,8 @@
     root.style.setProperty('--p-cat', cat.color);
     root.dataset.state = stateOf(node.id);
 
+    usedUrls = {};
+    if (imgObserver) imgObserver.disconnect();
     var frag = document.createDocumentFragment();
     frag.appendChild(buildHeader(node, cat));
     frag.appendChild(el('div', { class: 'p-body' },
@@ -320,6 +476,7 @@
 
     root.textContent = '';
     root.appendChild(frag);
+    sweepUrls(false);
     root.scrollTop = scroll;
     ui.celebrate = false;
     restoreFocus(focus);
@@ -666,6 +823,7 @@
         heading: 'New log entry',
         submitText: 'Add entry',
         onCancel: function () {
+          discardDraft(ui.addDraft);
           ui.adding = false;
           ui.addDraft = blankDraft();
           ui.focusAfter = 'log-add';
@@ -686,6 +844,7 @@
             util.toast('Could not add log entry: ' + errMsg(err), 'error');
             return;
           }
+          commitDraftIds(prevDraft);
           util.toast('Log entry added', 'success');
         }
       }));
@@ -726,8 +885,13 @@
                 date: entry.date || util.today(),
                 title: entry.title || '',
                 body: entry.body || '',
-                links: (entry.links || []).join('\n')
+                links: (entry.links || []).join('\n'),
+                attachments: cloneAtts(entry.attachments),
+                newIds: [],
+                pending: 0
               };
+              discardDraft(ui.addDraft);
+              ui.addDraft = blankDraft();
               ui.adding = false;
               ui.focusAfter = 'edit-title';
               render();
@@ -757,8 +921,17 @@
       links.length ? el('ul', { class: 'p-log-links', 'aria-label': 'Links' }, links.map(function (l) {
         var href = safeHref(l);
         return el('li', {}, href ? anchor(href) : el('span', { class: 'p-link-text' }, l));
-      })) : null
+      })) : null,
+      buildAttStrip(entry)
     );
+  }
+
+  function buildAttStrip(entry) {
+    var list = attList(entry);
+    if (!list.length) return null;
+    var ul = el('ul', { class: 'p-att-strip', dataset: { count: String(list.length) }, 'aria-label': plural(list.length, 'attached image') });
+    list.forEach(function (a, i) { ul.appendChild(attTile(list, i, 'att-' + entry.id + '-' + a.id)); });
+    return ul;
   }
 
   var CLAMP_CHARS = 600;
@@ -794,6 +967,7 @@
       heading: 'Edit log entry',
       submitText: 'Save changes',
       onCancel: function () {
+        discardDraft(ui.editDraft);
         ui.editingLogId = null;
         ui.editDraft = null;
         ui.focusAfter = 'log-edit-' + entry.id;
@@ -814,6 +988,7 @@
           util.toast('Could not save entry: ' + errMsg(err), 'error');
           return;
         }
+        commitDraftIds(prev.draft);
         util.toast('Log entry updated', 'success');
       }
     }));
@@ -838,6 +1013,12 @@
         var title = String(draft.title || '').trim();
         var body = String(draft.body || '').replace(/\s+$/, '');
         var parsed = parseLinks(draft.links);
+        var atts = cloneAtts(draft.attachments);
+        if (draft.pending) {
+          util.toast('Images are still being processed — try again in a moment.', 'warn');
+          return;
+        }
+        if (!title && !body.trim() && atts.length) title = atts.length === 1 ? 'Photo' : atts.length + ' photos';
         if (!title && !body.trim()) {
           util.toast('Give the entry a title or some notes first.', 'warn');
           var t = form.querySelector('#' + ids.title);
@@ -852,8 +1033,31 @@
           date: isIsoDate(draft.date) ? draft.date : util.today(),
           title: title,
           body: body,
-          links: parsed.ok
+          links: parsed.ok,
+          attachments: atts
         });
+      },
+      'on:paste': function (e) {
+        var files = filesFromTransfer(e.clipboardData).filter(function (f) { return /^image\//i.test(f.type || ''); });
+        if (!files.length) return;
+        e.preventDefault();
+        addFiles(draft, files);
+      },
+      'on:dragover': function (e) {
+        if (!hasFiles(e.dataTransfer)) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = att() ? 'copy' : 'none';
+        form.classList.add('p-drop-active');
+      },
+      'on:dragleave': function (e) {
+        if (!e.relatedTarget || !form.contains(e.relatedTarget)) form.classList.remove('p-drop-active');
+      },
+      'on:drop': function (e) {
+        if (!hasFiles(e.dataTransfer)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        form.classList.remove('p-drop-active');
+        addFiles(draft, filesFromTransfer(e.dataTransfer));
       },
       'on:keydown': function (e) {
         if (e.key === 'Escape') {
@@ -908,6 +1112,7 @@
           return ta;
         })()
       ),
+      buildAttField(draft, p),
       el('div', { class: 'p-form-actions' },
         el('span', { class: 'p-kbd-hint' }, 'Ctrl+Enter to save · Esc to cancel'),
         el('button', {
@@ -918,6 +1123,78 @@
       )
     );
     return form;
+  }
+
+  /** Attachments area of the log form: attach button, drop/paste hint, removable thumbnails. */
+  function buildAttField(draft, p) {
+    var A = att();
+    var list = draft.attachments || (draft.attachments = []);
+    if (!A && !list.length) return null;
+    var count = list.length + (draft.pending || 0);
+    var input = el('input', {
+      type: 'file', accept: 'image/*', multiple: true, hidden: true, tabindex: '-1',
+      'on:change': function (e) { var fs = e.target.files; addFiles(draft, fs); e.target.value = ''; }
+    });
+    var head = el('div', { class: 'p-att-zone' },
+      A ? el('button', {
+        type: 'button', class: 'btn p-btn-sm p-att-add', dataset: { pk: p + '-attach' },
+        disabled: count >= MAX_ATT ? true : null,
+        'on:click': function () { input.click(); }
+      }, '📎 Attach images') : null,
+      el('span', { class: 'p-att-hint' }, A ? 'or drop / paste (Ctrl+V) images here' : 'Image attachments unavailable'),
+      el('span', { class: 'p-att-count' }, count + '/' + MAX_ATT),
+      input
+    );
+    var ul = null;
+    if (list.length || draft.pending) {
+      ul = el('ul', { class: 'p-att-strip p-att-edit', dataset: { count: String(count) }, 'aria-label': 'Attached images' });
+      list.forEach(function (a, i) {
+        var rm = el('button', {
+          type: 'button', class: 'p-att-remove', title: 'Remove image',
+          'aria-label': 'Remove image ' + (a.name || (i + 1)), dataset: { pk: p + '-att-rm-' + a.id },
+          'on:click': function () {
+            var at = draft.attachments.indexOf(a);
+            if (at < 0) return;
+            draft.attachments.splice(at, 1);
+            var ni = draft.newIds.indexOf(a.id);
+            if (ni >= 0) {
+              // Uploaded in this draft and never saved: safe to delete right away.
+              draft.newIds.splice(ni, 1);
+              if (A) { if (A.unpin) A.unpin(a.id); A.remove(a.id).catch(function () {}); }
+            } // Saved images keep their blob (undo may bring the reference back; gc() cleans up).
+            var next = draft.attachments[at] || draft.attachments[at - 1];
+            ui.focusAfter = next ? p + '-att-rm-' + next.id : p + '-attach';
+            render();
+          }
+        }, '✕');
+        ul.appendChild(attTile(list, i, p + '-att-' + a.id, rm));
+      });
+      for (var k = 0; k < (draft.pending || 0); k++) {
+        ul.appendChild(el('li', { class: 'p-att-item' },
+          el('div', { class: 'p-att-thumb p-att-pending', role: 'status', 'aria-label': 'Processing image…' },
+            el('span', { class: 'p-att-spin', 'aria-hidden': 'true' }))));
+      }
+    }
+    return el('div', { class: 'p-field p-att-field' },
+      el('span', { class: 'p-label' }, 'Images ', el('span', { class: 'p-label-dim' }, '(stored on this computer)')),
+      head, ul);
+  }
+
+  /** Images dropped anywhere on the panel: attach to the open form, or start a new entry with them. */
+  function onPanelDragOver(e) {
+    if (!hasFiles(e.dataTransfer) || !isOpen) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = att() ? 'copy' : 'none';
+  }
+
+  function onPanelDrop(e) {
+    if (!hasFiles(e.dataTransfer) || !isOpen) return;
+    e.preventDefault();
+    if (!att()) { util.toast('Image attachments are not available.', 'warn'); return; }
+    var files = filesFromTransfer(e.dataTransfer);
+    if (ui.editingLogId && ui.editDraft) { addFiles(ui.editDraft, files); return; }
+    if (!ui.adding) { ui.adding = true; ui.focusAfter = 'add-title'; }
+    addFiles(ui.addDraft, files);
   }
 
   /* ---------------- footer ---------------- */
@@ -1007,9 +1284,11 @@
       if (!isOpen) return;
       if (p && p.reason === 'layout') return;
       if (!getNode(currentId)) { hide(); return; }
-      if (p && (p.reason === 'import' || p.reason === 'reset')) { ui = freshUi(); }
+      if (p && (p.reason === 'import' || p.reason === 'reset')) { discardDraft(ui.addDraft); discardDraft(ui.editDraft); ui = freshUi(); }
       render();
     });
+    root.addEventListener('dragover', onPanelDragOver);
+    root.addEventListener('drop', onPanelDrop);
     document.addEventListener('keydown', onKeydown);
   }
 

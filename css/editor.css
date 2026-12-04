@@ -585,6 +585,21 @@ body.e-modal-open { overflow: hidden; }
 
 .e-dup-btn { white-space: nowrap; }
 
+/* ---------- round 4: counters, combobox, library extras ---------- */
+.e-field-foot { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.e-count { margin-left: auto; font-family: var(--mono); font-size: 11px; color: var(--text-dim); white-space: nowrap; }
+.e-count-warn { color: var(--accent-2); }
+.e-count-max { color: var(--danger); font-weight: 600; }
+.e-error-info { color: var(--accent-2); padding: 6px 9px; border-radius: 6px; background: rgba(245, 158, 11, .1); border: 1px solid rgba(245, 158, 11, .35); }
+.e-option.e-active { background: rgba(56, 189, 248, .12); border-color: var(--accent); box-shadow: inset 2px 0 0 var(--accent); }
+.e-option.e-disabled.e-active { opacity: .7; border-color: rgba(244, 63, 94, .55); box-shadow: inset 2px 0 0 var(--danger); }
+.e-lib-hide { flex: 0 0 auto; }
+.e-req-unl { color: #cfe7ff; border-color: rgba(56, 189, 248, .4); background: rgba(56, 189, 248, .08); }
+.e-req-unl .e-req-mark { color: var(--accent); }
+.e-req-lib { border-style: dashed; color: var(--text-dim); background: transparent; }
+.e-card-added { opacity: .8; }
+.e-card-added:hover { opacity: 1; }
+
 /* ---------- responsive ---------- */
 @media (max-width: 720px) {
   .e-backdrop { padding: 0; align-items: flex-end; }

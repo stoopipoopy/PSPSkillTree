@@ -1,10 +1,11 @@
 /* Petro Space Program — service worker: offline-first app shell (stale-while-revalidate).
- * Registered by js/app.js only when served over http(s); service workers do not run on file://.
- * Bump CACHE_VERSION whenever the list of shell files changes.
+ * Registered by js/app.js only when served over http(s) (npm start) and never by the single-file
+ * build; service workers cannot run on file://, which is how the desktop launcher opens the app.
+ * Bump CACHE_VERSION whenever the list of shell files changes (`npm run check` verifies the list).
  */
 'use strict';
 
-var CACHE_VERSION = 'v2';
+var CACHE_VERSION = 'v3';
 var CACHE_PREFIX = 'psp-techtree-';
 var CACHE_NAME = CACHE_PREFIX + CACHE_VERSION;
 
@@ -21,6 +22,7 @@ var APP_SHELL = [
   './data/seed.js',
   './data/library.js',
   './js/store.js',
+  './js/attachments.js',
   './js/graph.js',
   './js/panel.js',
   './js/editor.js',

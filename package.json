@@ -10,6 +10,7 @@
   "scripts": {
     "start": "node tools/serve.mjs",
     "build": "node tools/build.mjs",
-    "test": "node tests/store.test.js"
+    "test": "node tests/store.test.js",
+    "check": "node tools/check.mjs"
   }
 }

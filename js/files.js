@@ -49,9 +49,53 @@
     var base = util.slugify(typeof t === 'string' && t ? t : 'petro-space-program');
     return base + '.psp.json';
   }
+  function hasAttachments() {
+    return !!(PSP.attachments && typeof PSP.attachments.exportAll === 'function');
+  }
+  /** Ids of attachments referenced by any log entry in an exported data object. */
+  function referencedIds(data) {
+    var ids = Object.create(null), any = false;
+    ((data && data.nodes) || []).forEach(function (n) {
+      ((n && n.log) || []).forEach(function (e) {
+        ((e && e.attachments) || []).forEach(function (a) { if (a && a.id) { ids[a.id] = true; any = true; } });
+      });
+    });
+    return any ? ids : null;
+  }
+  // exportAll() is cached until attachments change, so autosave doesn't re-encode every image each time.
+  var attCache = null;
+  function exportAttachments() {
+    if (!hasAttachments()) return Promise.resolve(null);
+    if (attCache) return attCache;
+    var p = Promise.resolve().then(function () { return PSP.attachments.exportAll(); })
+      .then(function (map) { return map && typeof map === 'object' ? map : {}; });
+    attCache = p;
+    p.catch(function () { if (attCache === p) attCache = null; });
+    return p;
+  }
+  /**
+   * Serialized file contents (Promise<string>). Plain store export, plus — when the attachments
+   * module exists and log entries reference images — an `attachments: {id: dataURL}` map.
+   * The state snapshot is taken synchronously, at call time.
+   */
   function content() {
-    if (!PSP.store || typeof PSP.store.exportJSON !== 'function') throw new Error('Store is not available.');
-    return PSP.store.exportJSON();
+    if (!PSP.store || typeof PSP.store.exportData !== 'function') return Promise.reject(new Error('Store is not available.'));
+    var data;
+    try { data = PSP.store.exportData(); } catch (err) { return Promise.reject(err); }
+    var refs = referencedIds(data);
+    if (!refs || !hasAttachments()) return Promise.resolve(JSON.stringify(data, null, 2));
+    return exportAttachments().then(function (map) {
+      var out = {}, n = 0;
+      Object.keys(map).forEach(function (id) {
+        if (refs[id] && typeof map[id] === 'string') { out[id] = map[id]; n++; }
+      });
+      if (n) data.attachments = out;
+      return JSON.stringify(data, null, 2);
+    }, function (err) {
+      console.warn('[PSP.files] could not export attachments; saving without images:', err);
+      util.toast('Images could not be included in the file: ' + errMsg(err), 'warn');
+      return JSON.stringify(data, null, 2);
+    });
   }
 
   function loadAutosavePref() {
@@ -136,10 +180,11 @@
       }
       st.phase = 'saving';
       render();
-      var text = content();
       var dirtyBefore = st.dirty;
       st.dirty = false; // changes arriving during the write mark it dirty again
-      return writeToHandle(handle, text).then(function () {
+      return content().then(function (text) {
+        return writeToHandle(handle, text);
+      }).then(function () {
         st.lastSaved = Date.now();
         st.phase = 'idle';
         st.error = null;
@@ -162,7 +207,10 @@
       render();
       if (writeAgain) {
         writeAgain = false;
-        if (st.dirty && st.phase !== 'permission') scheduleAutosave(0);
+        if (st.dirty && st.phase !== 'permission') {
+          if (st.autosave) scheduleAutosave(0);
+          else writeLinked(false); // an explicit save was requested while the previous write was in flight
+        }
       }
       return res;
     });
@@ -192,17 +240,17 @@
   }
 
   function downloadFallback() {
-    try {
-      var name = suggestedName();
-      download(content(), name);
+    var name = suggestedName();
+    return content().then(function (text) {
+      download(text, name);
       st.lastDownload = Date.now();
       util.toast('Downloaded ' + name, 'success');
       render();
-      return Promise.resolve(true);
-    } catch (err) {
+      return true;
+    }).catch(function (err) {
       util.toast('Export failed: ' + errMsg(err), 'error');
-      return Promise.resolve(false);
-    }
+      return false;
+    });
   }
 
   function link(handle) {
@@ -260,14 +308,46 @@
     return util.confirm(msg, { okText: 'Open', danger: true });
   }
 
-  function importText(text, name) {
-    suppressChange++;
-    try {
-      var res = PSP.store.importData(text, 'replace') || {};
-      return res;
-    } finally {
-      suppressChange--;
+  /**
+   * Import a file's text (replace). Accepts plain store exports and files that carry an
+   * `attachments: {id: dataURL}` map: the map is stripped, handed to PSP.attachments.importAll()
+   * first (so thumbnails resolve when the UI re-renders), then the tree goes to store.importData().
+   * Resolves to importData's result; rejects with a readable Error on invalid files.
+   */
+  function importText(text, name, mode, external) {
+    var data = null;
+    if (text && typeof text === 'object') data = text;
+    else { try { data = JSON.parse(String(text).replace(/^\uFEFF/, '')); } catch (e) { data = null; } }
+    var payload = text, att = null;
+    if (data && typeof data === 'object' && !Array.isArray(data) && Object.prototype.hasOwnProperty.call(data, 'attachments')) {
+      att = data.attachments;
+      payload = Object.assign({}, data);   // never mutate the caller's object
+      delete payload.attachments;
+      if (!att || typeof att !== 'object' || Array.isArray(att) || !Array.isArray(data.nodes)) att = null;
     }
+    var before = Promise.resolve();
+    var count = att ? Object.keys(att).length : 0;
+    if (count) {
+      if (PSP.attachments && typeof PSP.attachments.importAll === 'function') {
+        before = Promise.resolve().then(function () { return PSP.attachments.importAll(att); })
+          .then(function () { attCache = null; }, function (err) {
+            console.warn('[PSP.files] importing attachments failed:', err);
+            util.toast('Some images in ' + (name || 'the file') + ' could not be restored: ' + errMsg(err), 'warn');
+          });
+      } else {
+        util.toast((name || 'This file') + ' contains ' + count + ' image' + (count === 1 ? '' : 's') +
+          ' that this build can’t display; they were skipped.', 'warn');
+      }
+    }
+    return before.then(function () {
+      if (external) return PSP.store.importData(payload, mode === 'merge' ? 'merge' : 'replace') || {};
+      suppressChange++;
+      try {
+        return PSP.store.importData(payload, mode === 'merge' ? 'merge' : 'replace') || {};
+      } finally {
+        suppressChange--;
+      }
+    });
   }
 
   function openViaInput() {
@@ -283,10 +363,14 @@
         file.text().then(function (text) {
           return confirmReplace(file.name).then(function (ok) {
             if (!ok) return false;
-            importText(text, file.name);
-            util.toast('Opened ' + file.name, 'success');
-            render();
-            return true;
+            return importText(text, file.name).then(function () {
+              // The opened file can't be linked (no handle); don't keep autosaving its contents over the old link.
+              var wasLinked = st.handle ? st.name : null;
+              if (wasLinked) unlink();
+              util.toast('Opened ' + file.name + (wasLinked ? ' · no longer linked to ' + wasLinked : ''), 'success');
+              render();
+              return true;
+            });
           });
         }).catch(function (err) {
           util.toast('Could not open ' + file.name + ': ' + errMsg(err), 'error');
@@ -311,14 +395,15 @@
         return file.text().then(function (text) {
           return confirmReplace(file.name).then(function (ok) {
             if (!ok) return false;
-            importText(text, file.name);  // throws on invalid file → caught below
-            clearTimeout(saveTimer); saveTimer = null;
-            link(handle);
-            st.dirty = false;
-            st.lastSaved = file.lastModified || Date.now();
-            util.toast('Opened ' + file.name + (st.autosave ? ' · autosave on' : ''), 'success');
-            render();
-            return true;
+            return importText(text, file.name).then(function () {  // rejects on invalid file → caught below
+              clearTimeout(saveTimer); saveTimer = null;
+              link(handle);
+              st.dirty = false;
+              st.lastSaved = file.lastModified || Date.now();
+              util.toast('Opened ' + file.name + (st.autosave ? ' · autosave on' : ''), 'success');
+              render();
+              return true;
+            });
           });
         });
       });
@@ -521,6 +606,7 @@
     st.autosave = loadAutosavePref();
     injectStyles();
     bus.on('state:changed', onStateChanged);
+    bus.on('attachments:changed', function () { attCache = null; });
     bus.on('file:open', function () { open(); });
     bus.on('file:save', function () { save(); });
     bus.on('file:saveAs', function () { saveAs(); });
@@ -548,6 +634,10 @@
     isDirty: function () { return st.dirty; },
     setAutosave: setAutosave,
     getAutosave: function () { return st.autosave; },
-    status: status
+    status: status,
+    /** Promise<string>: the file contents save() would write (tree + referenced attachments). */
+    serialize: function () { return content(); },
+    /** Import text/object (format of serialize() or a plain export) incl. attachments. Promise<importData result>. */
+    importText: function (textOrObj, mode) { return importText(textOrObj, null, mode, true); }
   };
 })(window.PSP);

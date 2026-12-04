@@ -12,6 +12,11 @@ desktop.ini
 .vscode/
 .idea/
 
+# Personal data saved/exported from the app (keep it out of the repo)
+*.psp.json
+petro-space-program-*.json
+petro-space-program-portfolio-*.html
+
 # Logs
 *.log
 npm-debug.log*

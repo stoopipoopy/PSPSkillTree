@@ -321,13 +321,44 @@
   .g-node, .g-edge, .g-card, .g-inner, .g-sel-ring { transition: none; }
 }
 
+/* ---------------- level of detail (zoomed out): simplified, readable cards ---------------- */
+.g-lod-g { display: none; pointer-events: none; }
+.g-lod-t { fill: var(--text); font: 700 34px system-ui, -apple-system, 'Segoe UI', sans-serif; }
+.g-lod-i { font-size: 44px; display: none; }
+.g-lod .g-lod-g, .g-vfar .g-lod-g { display: inline; }
+.g-lod .g-inner, .g-lod .g-combo, .g-lod .g-port { display: none; }
+.g-lod .g-s-locked .g-lod-t { fill: var(--text-dim); }
+.g-lod .g-s-unlocked .g-lod-t { fill: #bbf7d0; }
+.g-lod .g-s-in-progress .g-lod-t { fill: #fde68a; }
+.g-lod .g-card, .g-vfar .g-card { stroke-width: 3; }
+.g-lod .g-card { fill: color-mix(in srgb, var(--g-cat, #94a3b8) 14%, var(--panel)); }
+.g-vfar .g-card { fill: color-mix(in srgb, var(--g-cat, #94a3b8) 45%, var(--panel)); }
+/* very far: category-coloured icon pills */
+.g-vfar .g-lod-t { display: none; }
+.g-vfar .g-lod-i { display: inline; }
+.g-vfar .g-inner { display: none; }
+.g-lod .g-tier-label { font-size: 30px; }
+
 /* ---------------- print ---------------- */
 @media print {
-  #graph-wrap { background: #fff; }
-  .g-bg-stars, .g-bg-grid { display: none; }
-  .g-card { fill: #fff; stroke: #888; }
-  .g-title { fill: #000; }
-  .g-sub, .g-tier-name, .g-tier-count { fill: #444; }
-  .g-edge-line { stroke: #999; }
-  .g-edge-halo { display: none; }
+  #graph-wrap { background: #fff !important; }
+  #graph { background: #fff; }
+  .g-bg-stars, .g-bg-grid, #minimap, .g-focus-chip { display: none !important; }
+  .g-card, .g-s-locked .g-card, .g-s-unlocked .g-card { fill: #fff; stroke: #666; filter: none !important; }
+  .g-s-unlocked .g-card { stroke: #15803d; stroke-width: 2.4; }
+  .g-s-in-progress .g-card { stroke: #b45309; }
+  .g-sel-ring, .g-tint { display: none; }
+  .g-inner, .g-s-locked .g-inner { opacity: 1; }
+  .g-title, .g-lod-t, .g-s-locked .g-lod-t { fill: #000 !important; }
+  .g-sub, .g-tier-name, .g-tier-count, .g-combo text { fill: #333 !important; }
+  .g-tier-band { fill: none; stroke: #ccc; }
+  .g-edge, .g-node { opacity: 1 !important; }
+  .g-edge-line, .g-e-src-on .g-edge-line { stroke: #888 !important; stroke-opacity: 1; }
+  .g-e-done .g-edge-line { stroke: #15803d !important; }
+  .g-edge-halo, .g-edge-flow { display: none; }
+  .g-port, .g-combo rect { fill: #fff; stroke: #666; }
+  .g-badge-bg { fill: #ddd; }
+  .g-lock-body { fill: #555; }
+  .g-lock-shackle { stroke: #555; }
+  .g-spin { animation: none; }
 }

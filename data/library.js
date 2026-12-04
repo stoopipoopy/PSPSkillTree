@@ -508,6 +508,290 @@
       description: 'FAA Part 101 Class 3 (advanced high-power, above 40,960 N·s total impulse) flights need a detailed waiver application: dispersion and maximum-range analysis, stability, system descriptions and a flight safety plan, typically coordinated with the FAA Office of Commercial Space Transportation. Beyond 200,000 lbf·s or 150 km a launch is no longer "amateur" and needs a Part 450 license.',
       requires: ['faa-waivers-airspace', 'monte-carlo-dispersion', 'l3-rocketry'],
       tags: ['faa', 'class-3', 'range-safety']
+    },
+
+    /* ================= Novel mediums & advanced techniques ================= */
+
+    /* ---------------- Propulsion ---------------- */
+    {
+      id: 'rotating-detonation-engine',
+      title: 'Rotating Detonation Engine',
+      category: 'propulsion',
+      icon: '🌀',
+      description: 'An annular combustor in which one or more detonation waves spin continuously around the channel at roughly 1.5–2 km/s, promising pressure gain over ordinary deflagration. Usually run on gaseous H2 or CH4 with O2 or air; amateur work centres on counting waves with >100 kHz pressure sensors or high-speed video, and on surviving extreme local heat flux with short, heat-sink run durations.',
+      requires: ['combustion-instability-analysis', 'cfd-analysis', 'compressible-flow'],
+      tags: ['rde', 'detonation', 'exotic', 'novel-medium']
+    },
+    {
+      id: 'htp-monoprop-thruster',
+      title: 'Hydrogen Peroxide Monoprop Thruster',
+      category: 'propulsion',
+      icon: '🧪',
+      description: 'High-test peroxide (85–98%) decomposed over a silver-screen or doped catalyst bed into 600–950 °C steam and oxygen, giving roughly 120–160 s Isp with no ignition system — the Bell Rocket Belt principle. Wetted parts must be passivated aluminium, 316 stainless or PTFE and kept scrupulously clean: contamination triggers runaway decomposition, so store vented and keep plenty of water on hand for spills.',
+      requires: ['fluid-systems', 'propellant-chemistry', 'static-fire-testing'],
+      tags: ['htp', 'monopropellant', 'catalyst', 'novel-medium']
+    },
+    {
+      id: 'nitrous-liquid-bipropellant',
+      title: 'Nitrous / Alcohol Liquid Engine',
+      category: 'propulsion',
+      icon: '🧯',
+      description: 'A liquid engine burning self-pressurizing N2O with ethanol or IPA, popular with university teams because nitrous needs no cryogenic handling or separate oxidizer pressurant. Two-phase flashing makes injector discharge coefficients hard to predict, so size orifices from cold flows with real nitrous, and guard against N2O decomposition from adiabatic compression, contamination and heated lines.',
+      requires: ['nitrous-self-pressurization-modeling', 'liquid-rocketry', 'cold-flow-testing'],
+      tags: ['nitrous', 'ethanol', 'ipa', 'self-pressurizing']
+    },
+    {
+      id: 'lox-kerosene-engine',
+      title: 'LOX / Kerosene Engine',
+      category: 'propulsion',
+      icon: '⛽',
+      description: 'LOX with RP-1 or Jet-A offers high density-Isp (about 280–300 s at sea level on optimised engines) in storable-fuel tanks, typically run fuel-rich around O/F 2.2–2.6. Kerosene cokes and leaves deposits in hot regen passages, so keep coolant-side wall temperatures low (roughly under 300 °C) and plan for soot, hard-start risk and a reliable ignition source such as a torch igniter.',
+      requires: ['lox-ethanol-engine', 'combustion-instability-analysis'],
+      tags: ['kerolox', 'rp-1', 'cryogenic', 'coking']
+    },
+    {
+      id: 'printed-hybrid-fuel-grains',
+      title: '3D-Printed Hybrid Fuel Grains',
+      category: 'propulsion',
+      icon: '🧩',
+      description: 'ABS, PLA or nylon hybrid fuel grains printed with helical, star or multi-port geometries that raise regression rate and mixing beyond what casting allows (research on helical ports has reported 2–3× straight-port regression). ABS/N2O is well documented; check print voids and layer adhesion, and watch for the melt layer sloughing unburned chunks into the nozzle.',
+      requires: ['hybrid-motors', '3d-printing', 'static-fire-testing'],
+      tags: ['hybrid', 'additive', 'abs', 'novel-medium']
+    },
+    {
+      id: 'torch-igniter',
+      title: 'Augmented Spark (Torch) Igniter',
+      category: 'propulsion',
+      icon: '✴️',
+      description: 'A spark plug lights a small gaseous-oxygen/fuel pre-chamber (e.g. GOX/ethanol or GOX/methane) whose hot jet lights the main chamber, allowing restarts and fast test-day turnaround without pyrotechnics. Confirm the torch is lit (thermocouple or photodiode) before main valves open — pooled propellant from a late light causes hard starts.',
+      requires: ['igniters', 'injector-design', 'ground-support-equipment'],
+      tags: ['ignition', 'restart', 'liquid']
+    },
+    {
+      id: 'jet-vane-tvc',
+      title: 'Jet Vane Thrust Vectoring',
+      category: 'propulsion',
+      icon: '🪶',
+      description: 'Heat-resistant vanes (graphite, tungsten/molybdenum or carbon-carbon) sit in the exhaust plume and deflect it for pitch, yaw and roll, as on the V-2. Works with fixed solid motors and gives roll authority a single gimbal cannot, at the cost of a few percent thrust loss and vane erosion that must be characterised on a static fire.',
+      requires: ['thrust-vector-control', 'graphite-throat-inserts'],
+      tags: ['tvc', 'jet-vanes', 'roll-control']
+    },
+    {
+      id: 'liquid-injection-tvc',
+      title: 'Liquid Injection TVC',
+      category: 'propulsion',
+      icon: '💉',
+      description: 'Secondary-injection thrust vectoring: fluid injected through the diverging nozzle wall raises an oblique shock that turns the main flow, as on the Titan III solid boosters (N2O4) and the Minuteman II second stage. No moving nozzle parts, but side force per unit of injectant is modest and valves must be fast enough for the control loop.',
+      requires: ['thrust-vector-control', 'compressible-flow', 'fluid-systems'],
+      tags: ['tvc', 'litvc', 'shock']
+    },
+    {
+      id: 'bang-bang-pressurization',
+      title: 'Electronic Bang-Bang Pressurization',
+      category: 'propulsion',
+      icon: '🔁',
+      description: 'Solenoid valves pulse pressurant from a high-pressure bottle into a propellant tank to hold a set point, replacing a heavy mechanical regulator. Needs fast pressure transducers, tuned hysteresis, a fail-safe vent path and an ullage thermodynamics model so start transients do not overshoot.',
+      requires: ['pressure-fed-systems', 'control-theory', 'embedded-programming'],
+      tags: ['pressurization', 'solenoid', 'control']
+    },
+    {
+      id: 'solid-fuel-ramjet',
+      title: 'Solid-Fuel Ramjet',
+      category: 'propulsion',
+      icon: '✈️',
+      description: 'A rocket-boosted, air-breathing motor: inlet-compressed ram air burns a solid fuel grain (HTPB, PMMA, polyethylene) in a hybrid-like combustor, giving several times rocket Isp at Mach 2–4 because no oxidizer is carried. Needs a booster to reach takeover speed, inlet shock design to avoid unstart, a sudden-expansion step for flame holding, and connected-pipe tests with heated air.',
+      requires: ['hybrid-motors', 'compressible-flow', 'transonic-aerodynamics'],
+      tags: ['ramjet', 'air-breathing', 'exotic', 'novel-medium']
+    },
+    {
+      id: 'electric-solid-propellant',
+      title: 'Electrically Controlled Solid Propellant',
+      category: 'propulsion',
+      icon: '🔌',
+      description: 'Experimental solid propellants (usually hydroxylammonium nitrate based) that burn only while current flows through them, so the motor can be throttled, extinguished and restarted. Still research-grade, with low-pressure operation and electrode erosion issues; work with small samples, remote operation and strict energetic-material handling.',
+      requires: ['propellant-chemistry', 'static-fire-testing', 'electronics-pcb-design'],
+      tags: ['electric-solid', 'han', 'restartable', 'novel-medium']
+    },
+
+    /* ---------------- Structures & Aerodynamics ---------------- */
+    {
+      id: 'separation-systems',
+      title: 'Stage & Payload Separation Systems',
+      category: 'structures',
+      icon: '✂️',
+      description: 'Trade pyro separation (black powder or pyro cutters: simple, but weak in thin air and shock-heavy) against mechanical releases such as servo latches, Marman-style band clamps, spring or pneumatic pushers and nichrome burn-wire releases. Ground-test under realistic preload with high-speed video, measure tip-off rates, and make sure no single failure leaves stages joined.',
+      requires: ['interstages', 'pyro-channels', 'ejection-ground-testing'],
+      tags: ['staging', 'separation', 'pyro', 'mechanisms']
+    },
+    {
+      id: 'aerothermal-heating-analysis',
+      title: 'Aerothermal Heating Analysis',
+      category: 'aerodynamics',
+      icon: '🌡️',
+      description: 'Estimate stagnation-point and leading-edge heat flux (Sutton–Graves, Fay–Riddell) and the transient skin temperature through the whole flight profile. At Mach 3–5 low in the atmosphere, recovery temperatures reach several hundred °C — far beyond epoxy glass transition — so this analysis drives nose-tip, fin-edge and airframe material choices.',
+      requires: ['transonic-aerodynamics', 'heat-transfer', 'trajectory-simulation'],
+      tags: ['aeroheating', 'hypersonic', 'thermal']
+    },
+
+    /* ---------------- Avionics & Software ---------------- */
+    {
+      id: 'lora-link-budget',
+      title: 'LoRa Link Budget & Tuning',
+      category: 'avionics',
+      icon: '📡',
+      description: 'Work out range before flight: transmit power plus antenna gains minus cable and path losses against receiver sensitivity, which LoRa trades via spreading factor and bandwidth (SF12/125 kHz reaches about −137 dBm at ~290 bit/s; SF7 gives ~5 kbit/s). Account for slant-range free-space loss, polarisation nulls as the rocket rolls, Fresnel clearance and regional ISM rules (915 MHz US, 868/433 MHz EU duty cycles).',
+      requires: ['telemetry-radio', 'rf-fundamentals'],
+      tags: ['lora', 'link-budget', 'rf', 'telemetry']
+    },
+    {
+      id: 'aprs-tracking',
+      title: 'APRS Tracking',
+      category: 'avionics',
+      icon: '🗺️',
+      description: 'Amateur-radio position beacons on 144.390 MHz (North America) or 144.800 MHz (Europe), relayed by digipeaters and iGates to maps like aprs.fi — the standard tracker for high-altitude balloons. Requires a licence and callsign-SSID; at altitude use a minimal path (WIDE2-1 or none) so you do not flood the network.',
+      requires: ['amateur-radio-license', 'gps-tracking'],
+      tags: ['aprs', 'ham-radio', 'tracking']
+    },
+    {
+      id: 'live-video-downlink',
+      title: 'Live Video Downlink',
+      category: 'avionics',
+      icon: '📺',
+      description: 'Stream onboard video via analog FPV (5.8 GHz, short range), digital FPV links, or amateur television on the 70 cm/23 cm bands for longer range (licence required). Place antennas clear of carbon fiber, use circular polarisation to tolerate roll, and always record onboard too, since links drop at range and during deployment.',
+      requires: ['rf-fundamentals', 'telemetry-radio'],
+      tags: ['video', 'fpv', 'atv', 'rf']
+    },
+    {
+      id: 'flight-termination-system',
+      title: 'Flight Termination System',
+      category: 'avionics',
+      icon: '🛑',
+      description: 'A commandable or autonomous way to end a flight that leaves its safe corridor: thrust termination (closing valves or venting on liquids and hybrids), sustainer-ignition inhibit, or forced recovery deployment. Use independent power, a dedicated receiver and authenticated commands, and test the full chain including loss-of-signal behaviour; some ranges require one for high-altitude flights.',
+      requires: ['redundant-avionics', 'telemetry-radio', 'launch-control-systems'],
+      tags: ['fts', 'range-safety', 'abort']
+    },
+    {
+      id: 'telemetry-dashboard',
+      title: 'Ground-Station Telemetry Dashboard',
+      category: 'software',
+      icon: '🖥️',
+      description: 'Mission-control software that parses the downlink (framed binary packets with CRC), plots altitude, velocity, GPS track and system health live, raises alarms and logs raw bytes for replay. Develop it against recorded or simulated packets, handle dropped and corrupt frames gracefully, and keep it readable on a sunlit laptop at the field.',
+      requires: ['telemetry-radio', 'programming-basics'],
+      tags: ['ground-station', 'dashboard', 'telemetry']
+    },
+    {
+      id: 'spaceshot-trajectory-design',
+      title: 'Spaceshot Mission Design',
+      category: 'software',
+      icon: '🌌',
+      description: 'Plan a 100 km+ flight end to end: staging and coast timing, launch angle versus range footprint, Monte Carlo impact dispersion for every stage, exo-atmospheric attitude, re-entry heating and the high-altitude recovery sequence. Very few sites can contain the dispersion (e.g. Black Rock with FAA coordination), so the analysis decides where — and whether — you can fly.',
+      requires: ['monte-carlo-dispersion', 'aerothermal-heating-analysis', 'class-3-flight-authorization'],
+      tags: ['spaceshot', 'karman-line', 'dispersion', 'mission-design']
+    },
+
+    /* ---------------- Recovery ---------------- */
+    {
+      id: 'drone-payload-recovery',
+      title: 'Deployable Drone Payload Recovery',
+      category: 'recovery',
+      icon: '🚁',
+      description: 'A folding multirotor or fixed-wing UAV ejected near apogee that unfolds, stabilises and flies itself back to a landing point (ArduPilot or PX4 with drop/freefall launch logic). The hard parts are surviving ejection loads, arming motors only after safe separation, and satisfying both range rules and drone regulations such as FAA Part 107.',
+      requires: ['flight-computers', 'control-theory', 'dual-deploy-recovery'],
+      tags: ['uav', 'drone', 'payload', 'novel-medium']
+    },
+    {
+      id: 'chute-release-line-cutter',
+      title: 'Single-Deploy Line Cutters',
+      category: 'recovery',
+      icon: '🔪',
+      description: 'Deploy the main at apogee but keep it bundled with a band and an altitude-triggered release (e.g. Jolly Logic Chute Release) or a pyro line cutter, getting dual-deploy-like drift reduction without a second bay or charge. Wrap the bundle carefully to avoid premature opening and ground-test the release trigger every season.',
+      requires: ['parachute-sizing', 'shock-cords-harness', 'commercial-altimeters'],
+      tags: ['line-cutter', 'chute-release', 'drift']
+    },
+
+    /* ---------------- Testing & Ground Systems ---------------- */
+    {
+      id: 'injector-spray-characterization',
+      title: 'Injector Spray Characterisation',
+      category: 'testing',
+      icon: '🚿',
+      description: 'Go beyond flow-rate checks: measure per-element mass distribution with a mechanical patternator, image jet impingement and sheet breakup with high-speed backlit video, and check doublet/triplet alignment and mixture-ratio uniformity. Mis-aimed or uneven elements cause streaking and local wall burn-through, so file each injector serial number with its data.',
+      requires: ['cold-flow-testing', 'data-acquisition'],
+      tags: ['injector', 'patternation', 'cold-flow']
+    },
+    {
+      id: 'test-instrumentation-calibration',
+      title: 'Instrumentation Calibration & Uncertainty',
+      category: 'testing',
+      icon: '⚖️',
+      description: 'Calibrate load cells in place on the assembled stand with dead weights, check transducers against a reference gauge, verify thermocouple cold-junction compensation and time-align every DAQ channel. Propagate uncertainties into Isp and c* so test-to-test differences mean something, and recalibrate after any stand change.',
+      requires: ['data-acquisition', 'test-stand'],
+      tags: ['calibration', 'uncertainty', 'daq']
+    },
+    {
+      id: 'thermal-vacuum-testing',
+      title: 'Thermal-Vacuum Testing',
+      category: 'testing',
+      icon: '🧊',
+      description: 'Cycle avionics and batteries through the cold (−50 °C or lower) and thin air (~1 kPa at 30 km) of near-space in a vacuum chamber or a freezer-plus-bell-jar rig. Exposes LiPo capacity loss, oscillator drift, outgassing and regulators that overheat once convective cooling disappears.',
+      requires: ['flight-computers', 'data-acquisition'],
+      tags: ['tvac', 'environmental', 'qualification']
+    },
+    {
+      id: 'optical-tracking-camera',
+      title: 'Long-Range Optical Tracking',
+      category: 'testing',
+      icon: '📹',
+      description: 'A motorised pan-tilt mount with a telephoto camera, steered manually, from downlinked GPS or by computer-vision tracking, to film ascent, staging and deployment. The footage is invaluable for anomaly review; use high frame rates and short shutter times and calibrate the mount pointing before launch day.',
+      requires: ['launch-site-ops', 'embedded-programming'],
+      tags: ['tracking', 'video', 'range-ops']
+    },
+
+    /* ---------------- Vehicles & Milestones ---------------- */
+    {
+      id: 'water-rocket-education',
+      title: 'Water & Air Rockets for Outreach',
+      category: 'vehicles',
+      icon: '💦',
+      description: 'PET-bottle water rockets and compressed-air (stomp) rockets that teach thrust, mass ratio and stability in classrooms and outreach events. Keep 2 L bottles to modest pressures (typically 60–90 psi), retire scratched or heated bottles, launch from a remote-release pad and add a parachute as a recovery lesson.',
+      requires: ['rocketry-fundamentals'],
+      tags: ['education', 'water-rocket', 'outreach']
+    },
+    {
+      id: 'cansat-payload',
+      title: 'CanSat Payload',
+      category: 'vehicles',
+      icon: '🥫',
+      description: 'A soda-can-sized satellite simulator (ESA rules: 66 mm × 115 mm, 300–350 g) released from a rocket or drone at a few hundred metres to ~1 km, descending under a sized parachute while logging and telemetering sensor data. Teaches mass and volume budgets, descent-rate design and primary-plus-secondary missions, as in the ESA and AAS/AIAA CanSat competitions.',
+      requires: ['sensors-imu', 'embedded-programming', 'parachute-sizing', 'telemetry-radio'],
+      tags: ['cansat', 'payload', 'education', 'competition']
+    },
+    {
+      id: 'boosted-dart',
+      title: 'Boosted Dart',
+      category: 'vehicles',
+      icon: '🗡️',
+      description: 'An unpowered, slender sustainer that drag-separates from its booster at burnout and coasts far higher thanks to its high ballistic coefficient, as on the Super Loki meteorological rockets. Requires a clean drag-separation interface, dart stability at high Mach, aero-heating margins and a way to track and recover a tiny payload.',
+      requires: ['two-stage-rocketry', 'supersonic-flight', 'aerothermal-heating-analysis'],
+      tags: ['dart', 'staging', 'altitude']
+    },
+    {
+      id: 'solid-motor-propulsive-landing',
+      title: 'Solid-Motor Propulsive Landing',
+      category: 'vehicles',
+      icon: '🛬',
+      description: 'Land on a non-throttleable solid motor, as pursued by BPS.space: the flight computer times ignition so burnout coincides with near-zero velocity at touchdown while TVC steers. Motor-to-motor impulse scatter and ignition delay dominate the error budget, so characterise both on a stand and fit legs that tolerate residual velocity.',
+      requires: ['guided-rocket', 'vertical-tvc-test-stand', 'static-fire-testing'],
+      tags: ['vtvl', 'landing', 'tvc', 'solid']
+    },
+    {
+      id: 'spaceport-america-cup',
+      title: 'Spaceport America Cup Entry',
+      category: 'vehicles',
+      icon: '🏆',
+      description: 'Compete in ESRA\'s Spaceport America Cup in New Mexico, the largest intercollegiate rocket engineering competition, with 10,000 ft and 30,000 ft AGL target-apogee categories split by COTS or SRAD solid, hybrid and liquid propulsion. Scoring rewards apogee accuracy, technical reports, design reviews and safety, so it rehearses a full program life cycle.',
+      requires: ['apogee-10k', 'launch-site-ops', 'post-flight-analysis'],
+      tags: ['competition', 'esra', 'university']
     }
   ];
 })(window.PSP);
