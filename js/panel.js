@@ -183,7 +183,8 @@
   }
 
   function freshUi() {
-    return { adding: false, addDraft: blankDraft(), editingLogId: null, editDraft: null, celebrate: false, focusAfter: null, expanded: {}, pathAll: false };
+    return { adding: false, addDraft: blankDraft(), editingLogId: null, editDraft: null, celebrate: false, focusAfter: null, expanded: {}, pathAll: false,
+      editCriteria: false, critDraft: null, proofDraft: {} };
   }
 
   function store() { return PSP.store; }
@@ -474,6 +475,7 @@
     frag.appendChild(el('div', { class: 'p-body' },
       buildStatus(node),
       buildAbout(node),
+      buildProof(node),
       buildRequires(node),
       buildPath(node),
       buildUnlocks(node),
@@ -600,6 +602,19 @@
           { okText: 'Unlock anyway' }
         );
       }
+      gate = gate.then(function (ok) {
+        if (!ok || !store().proofOf) return ok;
+        var pr = store().proofOf(id);
+        if (pr.complete) return true;
+        var need = [];
+        if (!pr.artifact) need.push('an artifact (photo, file, data or link)');
+        if (!pr.reflection.trim()) need.push('a reflection on what you’d do differently');
+        return util.confirm(
+          'No proof recorded for "' + node.title + '" yet.\nStill needed: ' + need.join(' and ') + '.\n\n' +
+          'Unlock anyway? You can add the proof later in the Proof section.',
+          { okText: 'Unlock without proof' }
+        );
+      });
     }
 
     gate.then(function (ok) {
@@ -651,6 +666,128 @@
         tags.map(function (t) { return el('li', { class: 'chip p-tag' }, '#' + t); })
       ));
     }
+    return sec;
+  }
+
+  /* ---------------- proof: unlock criteria + checklist ---------------- */
+
+  function saveProof(id, patch, label) {
+    try { store().setProof(id, patch); }
+    catch (err) { util.toast('Could not save ' + label + ': ' + errMsg(err), 'error'); }
+  }
+
+  function proofCheck(key, checked, label, opts) {
+    opts = opts || {};
+    var box = el('input', {
+      type: 'checkbox', class: 'p-proof-box', id: 'p-proof-' + key,
+      dataset: { pk: 'proof-' + key }, disabled: !!opts.disabled,
+      'on:change': opts.onChange || null
+    });
+    box.checked = !!checked;
+    return el('div', { class: 'p-proof-row' + (checked ? ' is-done' : '') },
+      el('label', { class: 'p-proof-label', for: 'p-proof-' + key }, box,
+        el('span', { class: 'p-proof-text' }, label),
+        opts.note ? el('span', { class: 'p-proof-note' }, opts.note) : null),
+      opts.extra || null);
+  }
+
+  function buildProof(node) {
+    var S = store();
+    if (!S.proofOf || !S.criteriaOf) return null;
+    var pr = S.proofOf(node.id);
+    var crit = S.criteriaOf(node.id);
+    var sec = section('proof', 'Proof',
+      el('span', { class: 'p-count' + (pr.complete ? ' p-proof-ok' : ''), title: 'Proof checklist: ' + pr.done + ' of ' + pr.total + ' done' },
+        (pr.complete ? '✔ ' : '') + pr.done + '/' + pr.total));
+
+    // Unlock criteria
+    var critBox = el('div', { class: 'p-crit' + (crit.source === 'custom' ? ' is-custom' : '') });
+    critBox.appendChild(el('div', { class: 'p-crit-head' },
+      el('span', { class: 'p-crit-label' }, 'Unlock criteria'),
+      crit.source === 'custom' ? el('span', { class: 'p-crit-src', title: 'You wrote these criteria' }, 'yours') : null));
+    if (ui.editCriteria) {
+      var ta = el('textarea', {
+        class: 'input p-textarea p-crit-ta', rows: '3', maxlength: String(S.LIMITS.criteria || 1000),
+        'aria-label': 'Unlock criteria', dataset: { pk: 'crit-ta' },
+        'on:input': function (e) { ui.critDraft = e.target.value; }
+      });
+      ta.value = ui.critDraft != null ? ui.critDraft : crit.text;
+      critBox.appendChild(ta);
+      critBox.appendChild(el('div', { class: 'p-crit-actions' },
+        el('button', {
+          type: 'button', class: 'btn btn-primary p-btn-sm', dataset: { pk: 'crit-save' },
+          'on:click': function () {
+            var v = ui.critDraft != null ? ui.critDraft : crit.text;
+            ui.editCriteria = false; ui.critDraft = null;
+            try { S.setCriteria(node.id, v); } catch (err) { util.toast('Could not save criteria: ' + errMsg(err), 'error'); }
+            render();
+          }
+        }, 'Save'),
+        el('button', {
+          type: 'button', class: 'btn btn-ghost p-btn-sm', dataset: { pk: 'crit-cancel' },
+          'on:click': function () { ui.editCriteria = false; ui.critDraft = null; render(); }
+        }, 'Cancel')));
+    } else {
+      critBox.appendChild(el('p', { class: 'p-crit-text' }, crit.text));
+      critBox.appendChild(el('div', { class: 'p-crit-actions' },
+        el('button', {
+          type: 'button', class: 'p-linkbtn', dataset: { pk: 'crit-edit' },
+          'on:click': function () { ui.editCriteria = true; ui.critDraft = null; ui.focusAfter = 'crit-ta'; render(); }
+        }, 'Edit criteria'),
+        crit.source === 'custom' ? el('button', {
+          type: 'button', class: 'p-linkbtn', dataset: { pk: 'crit-reset' },
+          'on:click': function () {
+            try { S.setCriteria(node.id, ''); util.toast('Criteria reset to the default.', 'info'); }
+            catch (err) { util.toast('Could not reset criteria: ' + errMsg(err), 'error'); }
+          }
+        }, 'Reset to default') : null));
+    }
+    sec.appendChild(critBox);
+
+    // Checklist
+    var drafts = ui.proofDraft[node.id] || (ui.proofDraft[node.id] = {});
+    var list = el('div', { class: 'p-proof-list', role: 'group', 'aria-label': 'Proof checklist' });
+    list.appendChild(proofCheck('artifact', pr.artifact, 'Artifact attached', {
+      disabled: pr.artifactAuto,
+      note: pr.artifactAuto ? 'from your log' : 'a photo, file, data or link in the log',
+      onChange: function (e) { saveProof(node.id, { artifact: e.target.checked }, 'proof'); }
+    }));
+    list.appendChild(proofCheck('prediction', pr.prediction, 'Prediction vs. measured recorded', {
+      note: 'predict first, then compare with a test or a reference',
+      onChange: function (e) { saveProof(node.id, { prediction: e.target.checked }, 'proof'); }
+    }));
+    var who = el('input', {
+      type: 'text', class: 'input p-proof-input', placeholder: 'Reviewer name (mentor, prefect, professor…)',
+      maxlength: String(S.LIMITS.reviewer || 120), 'aria-label': 'Reviewed by', dataset: { pk: 'proof-reviewer' },
+      'on:input': function (e) { drafts.reviewer = e.target.value; },
+      'on:change': function (e) { delete drafts.reviewer; saveProof(node.id, { reviewer: e.target.value }, 'reviewer'); }
+    });
+    who.value = drafts.reviewer != null ? drafts.reviewer : pr.reviewer;
+    list.appendChild(proofCheck('reviewed', pr.reviewed, 'Reviewed by someone else', {
+      onChange: function (e) {
+        var patch = { reviewed: e.target.checked };
+        if (!e.target.checked) patch.reviewer = '';
+        saveProof(node.id, patch, 'proof');
+      },
+      extra: who
+    }));
+    var refl = el('textarea', {
+      class: 'input p-textarea p-proof-ta', rows: '2', maxlength: String(S.LIMITS.reflection || 2000),
+      placeholder: 'What would you do differently next time?', 'aria-label': 'Reflection: what I would do differently',
+      dataset: { pk: 'proof-reflection-text' },
+      'on:input': function (e) { drafts.reflection = e.target.value; },
+      'on:change': function (e) { delete drafts.reflection; saveProof(node.id, { reflection: e.target.value }, 'reflection'); }
+    });
+    refl.value = drafts.reflection != null ? drafts.reflection : pr.reflection;
+    list.appendChild(proofCheck('reflection', !!pr.reflection.trim(), 'Reflection written', {
+      disabled: true, note: 'checked when the box below has text', extra: refl
+    }));
+    sec.appendChild(list);
+
+    sec.appendChild(el('p', { class: 'p-hint p-proof-hint' + (pr.complete ? ' is-ok' : '') },
+      pr.complete
+        ? (node.status === 'unlocked' ? '✔ Proven: this unlock is backed by evidence.' : '✔ Proof complete. You can unlock this tech.')
+        : 'An unlock counts as proven with at least one artifact and a reflection.'));
     return sec;
   }
 

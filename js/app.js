@@ -200,6 +200,17 @@
           lines.push(String(n.description).trim());
           lines.push('');
         }
+        if ((st === 'unlocked' || st === 'in-progress') && PSP.store.proofOf) {
+          var pr = PSP.store.proofOf(n);
+          var ck = function (b) { return b ? '[x]' : '[ ]'; };
+          lines.push('**Unlock criteria:** ' + mdEscapeInline(PSP.store.criteriaOf(n).text));
+          lines.push('');
+          lines.push('- ' + ck(pr.artifact) + ' Artifact attached');
+          lines.push('- ' + ck(pr.prediction) + ' Prediction vs. measured recorded');
+          lines.push('- ' + ck(pr.reviewed) + ' Reviewed' + (pr.reviewer ? ' by ' + mdEscapeInline(pr.reviewer) : ''));
+          lines.push('- ' + ck(!!pr.reflection.trim()) + ' Reflection' + (pr.reflection.trim() ? ': ' + mdEscapeInline(pr.reflection.replace(/\s+/g, ' ').trim()) : ''));
+          lines.push('');
+        }
         var log = (n.log || []).slice().sort(function (a, b) {
           return String(b.date || '').localeCompare(String(a.date || ''));
         });

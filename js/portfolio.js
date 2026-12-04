@@ -216,9 +216,13 @@
       (n.log || []).forEach(function (e) { logs++; if (isoOk(e.date) && (!first || e.date < first)) first = e.date; });
     });
     var pct = total ? Math.round((un / total) * 100) : 0;
+    var proven = 0;
+    if (PSP.store && typeof PSP.store.proofOf === 'function') {
+      D.nodes.forEach(function (n) { if (D.st[n.id] === 'unlocked' && PSP.store.proofOf(n).complete) proven++; });
+    }
     var catCount = Object.keys(categories()).length;
     var items = [
-      [un, 'Technologies unlocked', 'of ' + total + ' in the tree'],
+      [un, 'Technologies unlocked', 'of ' + total + ' in the tree' + (un ? ' \u00b7 ' + proven + ' proven' : '')],
       [ip, 'In progress', 'actively being developed'],
       [pct + '%', 'Tree completion', 'unlocked / total'],
       [logs, 'Log entries', 'engineering notes'],
@@ -273,6 +277,28 @@
       (links.length ? '<div class="links">' + links.join('') + '</div>' : '') + '</li>';
   }
 
+  function proofHTML(n, s) {
+    var S = PSP.store;
+    if (!S || typeof S.proofOf !== 'function') return '';
+    var pr = S.proofOf(n), crit = S.criteriaOf(n);
+    var items = [
+      [pr.artifact, 'Artifact attached'],
+      [pr.prediction, 'Prediction vs. measured'],
+      [pr.reviewed, pr.reviewer ? 'Reviewed by ' + pr.reviewer : 'Independently reviewed'],
+      [!!pr.reflection.trim(), 'Reflection written']
+    ];
+    var head = s === 'unlocked'
+      ? (pr.complete ? '<span class="pv pv-ok">\u2714 Proven</span>' : '<span class="pv">Self-reported</span>')
+      : '<span class="pv">Goal</span>';
+    return '<div class="proof"><div class="k">Proof \u00b7 ' + pr.done + '/' + pr.total + ' ' + head + '</div>' +
+      (crit.text ? '<p class="crit"><span class="k2">' + (s === 'unlocked' ? 'Criteria' : 'To unlock') + '</span>' + esc(crit.text) + '</p>' : '') +
+      '<ul class="pchk">' + items.map(function (it) {
+        return '<li class="' + (it[0] ? 'ok' : 'no') + '">' + esc(it[1]) + '</li>';
+      }).join('') + '</ul>' +
+      (pr.reflection.trim() ? '<blockquote class="refl"><span class="k2">What I\u2019d do differently</span>' + esc(pr.reflection) + '</blockquote>' : '') +
+      '</div>';
+  }
+
   function cardHTML(n, D) {
     var s = D.st[n.id], cat = catOf(n), hex = hexOf(cat);
     var reqs = (n.requires || []).map(function (r) {
@@ -291,6 +317,7 @@
       '<div class="state ' + (s === 'unlocked' ? 'st-un' : 'st-prog') + '">' + esc(meta) + '</div>' +
       (n.description ? '<p class="desc">' + esc(n.description) + '</p>' : '') +
       (reqs.length ? '<div class="reqs"><span class="k">Builds on</span>' + reqs.join('') + '</div>' : '') +
+      proofHTML(n, s) +
       (log.length ? '<div class="logs"><div class="k">Engineering log \u00b7 ' + log.length + (log.length === 1 ? ' entry' : ' entries') + '</div><ul>' + log.map(logHTML).join('') + '</ul></div>' : '') +
       '</article>';
   }
@@ -398,6 +425,15 @@
     '.req{font-size:12px;padding:2px 8px;border-radius:6px;background:var(--panel2);border:1px solid var(--border);color:var(--dim)}',
     '.req-unlocked{color:#bbf7d0;border-color:rgba(34,197,94,.35)}.req-prog{color:#fde68a;border-color:rgba(245,158,11,.35)}',
     '.logs{margin-top:16px;padding-top:14px;border-top:1px dashed var(--border)}',
+    '.proof{margin-top:14px;padding:12px 14px;border-radius:10px;background:var(--panel2);border:1px solid var(--border)}',
+    '.pv{margin-left:6px;padding:1px 8px;border-radius:999px;border:1px solid var(--border);color:var(--dim);letter-spacing:.06em}',
+    '.pv-ok{color:#86efac;border-color:rgba(34,197,94,.45);background:rgba(34,197,94,.1)}',
+    '.k2{display:block;font:600 10px var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--dim);margin-bottom:2px}',
+    '.crit{margin:10px 0 0;font-size:13px;color:#c9d3f2}',
+    '.pchk{list-style:none;margin:10px 0 0;padding:0;display:flex;flex-wrap:wrap;gap:6px}',
+    '.pchk li{font-size:12px;padding:2px 8px;border-radius:6px;border:1px solid var(--border);color:var(--dim)}',
+    '.pchk li.ok{color:#bbf7d0;border-color:rgba(34,197,94,.35)}.pchk li.ok:before{content:"\\2714  "}.pchk li.no:before{content:"\\25CB  "}',
+    '.refl{margin:10px 0 0;padding:0 0 0 12px;border-left:2px solid color-mix(in srgb,var(--c) 55%,transparent);font-size:13px;color:#c9d3f2;white-space:pre-wrap;overflow-wrap:anywhere}',
     '.logs ul{list-style:none;margin:10px 0 0;padding:0;display:grid;grid-template-columns:minmax(0,1fr);gap:12px}',
     '.log{min-width:0;padding-left:14px;border-left:2px solid color-mix(in srgb,var(--c) 55%,transparent)}',
     '.log-h{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}.log-h time{font:12px var(--mono);color:var(--dim)}.log-h strong{font-size:14px}',

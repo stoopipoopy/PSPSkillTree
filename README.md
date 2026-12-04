@@ -37,7 +37,12 @@ npm run app      # run the desktop app straight from the source folder
   description refresh). Restore one from **⋯ → Restore backup…**.
 - **Photos:** attach images to log entries with the button, by drag & drop or by pasting. They're downscaled to 1600 px.
 - **Built-in descriptions** update automatically when the app is updated. Anything you've edited is never overwritten.
+- **Proof:** every tech has **unlock criteria** (pre-filled; **Edit criteria** to write your own, **Reset to default**
+  to go back) and a **proof checklist**: artifact attached (ticked automatically when the log has a photo, file or
+  link), prediction vs. measured, reviewed by (name), and a reflection on what you'd do differently. An unlock counts
+  as **✔ Proven** with an artifact and a reflection. Unlocking without them asks you to confirm first.
 - **Portfolio:** **⋯ → Export portfolio page** writes a self-contained HTML page (with photo thumbnails) you can share.
+  Each unlocked tech shows its criteria, checklist, reviewer, reflection and a ✔ Proven or Self-reported badge.
 - **Storage full?** The app keeps working in memory and tells you. Save to a file to keep everything.
 
 ## Keyboard shortcuts

@@ -558,9 +558,18 @@
       var notReady = st.requires.filter(function (r) {
         return store.stateOf ? store.stateOf(r) !== 'unlocked' : false;
       });
+      var msgs = [];
       if (statusSel.value === 'unlocked' && notReady.length) {
-        statusWarn.textContent = 'Heads up: ' + notReady.length + ' prerequisite' +
-          (notReady.length === 1 ? ' is' : 's are') + ' not unlocked yet.';
+        msgs.push('Heads up: ' + notReady.length + ' prerequisite' +
+          (notReady.length === 1 ? ' is' : 's are') + ' not unlocked yet.');
+      }
+      var wasUnlocked = isEdit && store.get(origId) && store.get(origId).status === 'unlocked';
+      if (statusSel.value === 'unlocked' && !wasUnlocked && store.proofOf) {
+        var pr = isEdit && store.get(origId) ? store.proofOf(origId) : { complete: false };
+        if (!pr.complete) msgs.push('No proof recorded yet: add an artifact and a reflection in the panel’s Proof section.');
+      }
+      if (msgs.length) {
+        statusWarn.textContent = msgs.join(' ');
         statusWarn.hidden = false;
       } else {
         statusWarn.textContent = '';

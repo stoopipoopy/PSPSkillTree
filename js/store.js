@@ -23,7 +23,10 @@
     tagLength: 40,       // chars per tag
     linkLength: 2000,    // chars per link
     id: 80,              // max id length accepted
-    slug: 48             // max length of ids generated from titles
+    slug: 48,            // max length of ids generated from titles
+    criteria: 1000,      // custom unlock criteria (chars)
+    reviewer: 120,       // proof reviewer name (chars)
+    reflection: 2000     // proof reflection: "what I'd do differently" (chars)
   });
   var MAX_TITLE = LIMITS.title;
   var MAX_DESC = LIMITS.description;
@@ -180,6 +183,25 @@
 
   function logHasContent(e) { return !!(e.title || e.body.trim() || e.attachments.length); }
 
+  function multiLine(v, max) { return str(v).replace(/\r\n?/g, '\n').trim().slice(0, max); }
+
+  /** Proof checklist: {artifact, prediction, reviewed, reviewer, reflection}. Missing/invalid -> empty. */
+  function normalizeProof(v) {
+    v = isPlainObject(v) ? v : {};
+    return {
+      artifact: v.artifact === true,
+      prediction: v.prediction === true,
+      reviewed: v.reviewed === true,
+      reviewer: oneLine(v.reviewer, LIMITS.reviewer),
+      reflection: multiLine(v.reflection, LIMITS.reflection)
+    };
+  }
+
+  function cloneProof(p) {
+    p = p || normalizeProof(null);
+    return { artifact: p.artifact, prediction: p.prediction, reviewed: p.reviewed, reviewer: p.reviewer, reflection: p.reflection };
+  }
+
   function normalizeLog(v) {
     var out = [], ids = new Set();
     (Array.isArray(v) ? v : []).forEach(function (raw) {
@@ -215,6 +237,8 @@
       pos: normalizePos(raw.pos),
       custom: custom,
       log: normalizeLog(raw.log),
+      criteria: multiLine(raw.criteria, LIMITS.criteria),
+      proof: normalizeProof(raw.proof),
       origin: ORIGINS.indexOf(raw.origin) >= 0 ? raw.origin : null,
       edited: Array.isArray(raw.edited) ? EDIT_FIELDS.filter(function (f) { return raw.edited.indexOf(f) >= 0; }) : null
     };
@@ -273,6 +297,8 @@
       pos: n.pos ? { x: n.pos.x, y: n.pos.y } : null,
       custom: n.custom,
       log: n.log.map(cloneLog),
+      criteria: n.criteria || '',
+      proof: cloneProof(n.proof),
       origin: n.origin,
       edited: (n.edited || []).slice()
     };
@@ -1045,6 +1071,68 @@
     return cloneNode(n);
   }
 
+  /* ---------------- unlock criteria & proof ---------------- */
+  var GENERIC_CRITERIA = 'Attach one artifact that someone else could check (a calc sheet, script, plot, test video or part), ' +
+    'compare a prediction with a measurement or reference, and write what you would do differently.';
+
+  /** {text, source: 'custom'|'default'|'generic'}. Custom text wins; else data/criteria.js; else a category or generic default. */
+  function criteriaOf(idOrNode) {
+    var n = typeof idOrNode === 'string' ? index.get(idOrNode) : idOrNode;
+    if (!n) return { text: '', source: 'generic' };
+    if (n.criteria) return { text: n.criteria, source: 'custom' };
+    var map = isPlainObject(PSP.CRITERIA) ? PSP.CRITERIA : {};
+    if (typeof map[n.id] === 'string' && map[n.id]) return { text: map[n.id], source: 'default' };
+    var cat = isPlainObject(PSP.CRITERIA_BY_CATEGORY) ? PSP.CRITERIA_BY_CATEGORY[n.category] : null;
+    return { text: typeof cat === 'string' && cat ? cat : GENERIC_CRITERIA, source: 'generic' };
+  }
+
+  /**
+   * Proof status of a node. The "artifact" check passes automatically when any log entry has a photo or a link.
+   * complete = the minimum bar for an honest unlock: an artifact AND a reflection.
+   */
+  function proofOf(idOrNode) {
+    var n = typeof idOrNode === 'string' ? index.get(idOrNode) : idOrNode;
+    var p = cloneProof(n && n.proof);
+    var auto = !!(n && (n.log || []).some(function (e) {
+      return (e.attachments && e.attachments.length) || (e.links && e.links.length);
+    }));
+    var checks = {
+      artifact: p.artifact || auto,
+      prediction: p.prediction,
+      reviewed: p.reviewed || !!p.reviewer,
+      reflection: !!p.reflection.trim()
+    };
+    var done = Object.keys(checks).filter(function (k) { return checks[k]; }).length;
+    return {
+      artifact: checks.artifact, artifactAuto: auto, prediction: checks.prediction, reviewed: checks.reviewed,
+      reviewer: p.reviewer, reflection: p.reflection, raw: p,
+      done: done, total: 4, complete: checks.artifact && checks.reflection
+    };
+  }
+
+  /** Merge a partial proof patch ({artifact, prediction, reviewed, reviewer, reflection}). One history step. */
+  function setProof(id, patch) {
+    var n = mustGet(id);
+    var next = normalizeProof(Object.assign(cloneProof(n.proof), isPlainObject(patch) ? patch : {}));
+    var cur = cloneProof(n.proof);
+    if (JSON.stringify(next) === JSON.stringify(cur)) return cloneNode(n);
+    n.proof = next;
+    commit('proof', { id: id });
+    return cloneNode(n);
+  }
+
+  /** Custom unlock criteria; '' (or the default text itself) resets to the default. One history step. */
+  function setCriteria(id, text) {
+    var n = mustGet(id);
+    var t = multiLine(text, LIMITS.criteria);
+    var def = criteriaOf(Object.assign({}, n, { criteria: '' })).text;
+    if (t === def) t = '';
+    if (t === (n.criteria || '')) return cloneNode(n);
+    n.criteria = t;
+    commit('criteria', { id: id });
+    return cloneNode(n);
+  }
+
   function addLog(id, entry) {
     var n = mustGet(id);
     var e = normalizeLogEntry(isPlainObject(entry) ? Object.assign({}, entry, { id: null }) : {});
@@ -1277,6 +1365,10 @@
     update: update,
     remove: remove,
     setStatus: setStatus,
+    criteriaOf: criteriaOf,
+    proofOf: proofOf,
+    setProof: setProof,
+    setCriteria: setCriteria,
     wouldCycle: wouldCycle,
     addLog: addLog,
     updateLog: updateLog,

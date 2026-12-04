@@ -296,3 +296,18 @@ z-index: modals 50 (timeline uses the modal layer). Class prefixes: files `.f-`,
 - The app is now desktop-application only. The service worker (`sw.js`), the web-app manifest (`manifest.webmanifest`), the apple-touch-icon link and the local dev server (`tools/serve.mjs`, `npm start`) were removed.
 - `js/app.js` no longer registers a service worker. On boot it unregisters any left over from older hosted installs, ignoring errors, so they stop serving a stale cache.
 - `tools/check.mjs` and `tools/build.mjs` no longer check an `APP_SHELL` list. They still verify that every file `index.html` references exists.
+
+
+# Round 6: proof
+
+- Nodes gain `criteria: ''` (custom unlock criteria; '' = use the default, max 1000 chars) and
+  `proof: { artifact:bool, prediction:bool, reviewed:bool, reviewer:'' (max 120), reflection:'' (max 2000) }`.
+- `data/criteria.js` (loaded after `library.js`) defines `PSP.CRITERIA[id]` (default criteria per seed/library id) and
+  `PSP.CRITERIA_BY_CATEGORY[category]` (fallback).
+- store.js: `criteriaOf(id) -> {text, source:'custom'|'default'|'generic'}`;
+  `proofOf(id) -> {artifact, artifactAuto, prediction, reviewed, reviewer, reflection, raw, done, total:4, complete}`
+  (`artifactAuto` = the log has attachments or links; `reviewed` is true if flagged or a reviewer is named;
+  `complete` = artifact AND reflection); `setProof(id, patch)` (reason `'proof'`); `setCriteria(id, text)`
+  (text equal to the default is stored as ''; reason `'criteria'`).
+- panel.js: Proof section (criteria editor + checklist); unlocking without complete proof asks to confirm.
+  portfolio.js and the Markdown export show criteria, checklist and a Proven badge.

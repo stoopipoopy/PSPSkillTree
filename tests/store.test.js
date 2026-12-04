@@ -883,7 +883,7 @@ test('backups: quota errors drop oldest backups; main save is protected', functi
     assert.ok(b.length >= 1 && b.length <= 4, 'oldest dropped, got ' + b.length);
     assert.strictEqual(persisted(env).title, 'Squeezed', 'main state saved');
     // when main data alone grows past what fits alongside backups, backups give way
-    limit = storage.data[KEY].length + 700;   // node JSON grew in round 3 (origin, edited)
+    limit = storage.data[KEY].length + 900;   // node JSON grew in round 3 (origin, edited) and with proof/criteria
     s.add({ title: 'Big', description: 'x'.repeat(400) });
     assert.ok(persisted(env).nodes.some(function (n) { return n.id === 'big'; }), 'main save succeeded by dropping backups');
   } finally { console.warn = origWarn; }
@@ -1283,6 +1283,59 @@ test('R4: data/seed-history.js loads and has the expected shape', function () {
     return h[n.id] && h[n.id].d && h[n.id].d.indexOf(env.store.hashText(String(n.description || '').trim())) >= 0;
   }).length;
   assert.ok(hits > 0, 'some current seed descriptions are recorded in history');
+});
+
+function J(v) { return JSON.parse(JSON.stringify(v)); }
+test('proof: criteria defaults/overrides, checklist, auto artifact, persistence and undo', function () {
+  var env = makeEnv();
+  var s = env.store;
+  var id = s.getAll()[0].id;
+  var cat = s.get(id).category;
+  // generic fallback, then category default, then per-id default, then custom
+  assert.strictEqual(s.criteriaOf(id).source, 'generic');
+  env.PSP.CRITERIA_BY_CATEGORY = {}; env.PSP.CRITERIA_BY_CATEGORY[cat] = 'Cat rule';
+  assert.deepStrictEqual(J(s.criteriaOf(id)), { text: 'Cat rule', source: 'generic' });
+  env.PSP.CRITERIA = {}; env.PSP.CRITERIA[id] = 'Id rule';
+  assert.deepStrictEqual(J(s.criteriaOf(id)), { text: 'Id rule', source: 'default' });
+  s.setCriteria(id, '  My own rule \r\n line 2 ');
+  assert.deepStrictEqual(J(s.criteriaOf(id)), { text: 'My own rule \n line 2', source: 'custom' });
+  s.setCriteria(id, 'Id rule');            // equal to the default -> stored as ''
+  assert.strictEqual(s.get(id).criteria, '');
+  s.setCriteria(id, 'x'.repeat(5000));
+  assert.strictEqual(s.get(id).criteria.length, s.LIMITS.criteria);
+
+  var p = s.proofOf(id);
+  assert.strictEqual(p.done, 0); assert.strictEqual(p.complete, false);
+  s.setProof(id, { prediction: true, reviewer: '  Jane  Doe ', reflection: 'Thicker fins.' });
+  p = s.proofOf(id);
+  assert.strictEqual(p.reviewer, 'Jane Doe'); assert.ok(p.reviewed && p.prediction);
+  assert.strictEqual(p.complete, false, 'no artifact yet');
+  s.addLog(id, { title: 'Test', links: ['example.com/data.csv'] });
+  p = s.proofOf(id);
+  assert.ok(p.artifact && p.artifactAuto && p.complete); assert.strictEqual(p.done, 4);
+  // junk is normalized; unknown keys dropped
+  s.setProof(id, { artifact: 'yes', evil: 1, reviewer: 42 });
+  assert.deepStrictEqual(J(Object.keys(s.get(id).proof).sort()), ['artifact', 'prediction', 'reflection', 'reviewed', 'reviewer']);
+  assert.strictEqual(s.get(id).proof.artifact, false);
+  // persisted + round-trips through export/import
+  assert.strictEqual(persisted(env).nodes.find(function (n) { return n.id === id; }).proof.reflection, 'Thicker fins.');
+  var json = s.exportJSON();
+  s.setProof(id, { reflection: '' });
+  s.importData(json, 'replace');
+  assert.strictEqual(s.get(id).proof.reflection, 'Thicker fins.');
+  // undo restores the previous proof
+  s.setProof(id, { reflection: 'Changed' });
+  s.undo();
+  assert.strictEqual(s.get(id).proof.reflection, 'Thicker fins.');
+  // no-op patches don't add history
+  var before = s.canUndo();
+  var n0 = env.events.length;
+  s.setProof(id, { reflection: 'Thicker fins.' });
+  assert.strictEqual(env.events.length, n0); assert.strictEqual(s.canUndo(), before);
+  // old data without proof/criteria loads with empty defaults
+  var raw = JSON.parse(json); raw.nodes.forEach(function (n) { delete n.proof; delete n.criteria; });
+  s.importData(raw, 'replace');
+  assert.strictEqual(s.get(id).criteria, ''); assert.strictEqual(s.get(id).proof.reviewed, false);
 });
 
 var pending = pending || [];
