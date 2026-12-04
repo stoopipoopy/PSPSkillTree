@@ -285,3 +285,10 @@ z-index: modals 50 (timeline uses the modal layer). Class prefixes: files `.f-`,
 ### New bus events
 - `seed:refreshed {updated, added}`
 - `attachments:changed {}`
+
+
+# Round 5
+
+- The app is now desktop-application only. The service worker (`sw.js`), the web-app manifest (`manifest.webmanifest`), the apple-touch-icon link and the local dev server (`tools/serve.mjs`, `npm start`) were removed.
+- `js/app.js` no longer registers a service worker. On boot it unregisters any left over from older hosted installs, ignoring errors, so they stop serving a stale cache.
+- `tools/check.mjs` and `tools/build.mjs` no longer check an `APP_SHELL` list. They still verify that every file `index.html` references exists.

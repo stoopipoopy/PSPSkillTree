@@ -20,3 +20,6 @@ petro-space-program-portfolio-*.html
 # Logs
 *.log
 npm-debug.log*
+# Desktop app build output (electron-builder)
+release/
+

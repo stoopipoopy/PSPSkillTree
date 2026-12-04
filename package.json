@@ -1,16 +1,57 @@
 {
-  "name": "petro-space-program-tech-tree",
+  "name": "petro-space-program",
+  "productName": "Petro Space Program",
   "version": "1.0.0",
-  "description": "Petro Space Program — an offline, zero-dependency tech tree and engineering log for amateur rocketry.",
+  "description": "Petro Space Program — an offline tech tree and engineering log for amateur rocketry.",
+  "author": "stoopipoopy",
   "private": true,
   "license": "MIT",
+  "main": "electron/main.cjs",
   "engines": {
-    "node": ">=16"
+    "node": ">=18"
   },
   "scripts": {
-    "start": "node tools/serve.mjs",
+    "app": "electron .",
+    "dist": "electron-builder --win",
     "build": "node tools/build.mjs",
     "test": "node tests/store.test.js",
     "check": "node tools/check.mjs"
+  },
+  "devDependencies": {
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.stoopipoopy.petrospaceprogram",
+    "productName": "Petro Space Program",
+    "directories": { "output": "release" },
+    "files": [
+      "electron/**",
+      "index.html",
+      "css/**",
+      "js/**",
+      "data/**",
+      "assets/**",
+      "package.json"
+    ],
+    "win": {
+      "icon": "assets/icon.ico",
+      "target": [
+        { "target": "nsis", "arch": ["x64"] },
+        { "target": "portable", "arch": ["x64"] }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Petro Space Program",
+      "artifactName": "PetroSpaceProgram-Setup-${version}.${ext}"
+    },
+    "portable": {
+      "artifactName": "PetroSpaceProgram-Portable-${version}.${ext}"
+    }
   }
 }

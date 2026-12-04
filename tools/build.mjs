@@ -105,25 +105,6 @@ function inlineCssUrls(css, cssAbs) {
   });
 }
 
-/** Warn when sw.js's offline shell list drifts from what index.html actually references. */
-function checkServiceWorkerShell(html) {
-  const swPath = join(ROOT, 'sw.js');
-  if (!existsSync(swPath)) return;
-  const list = /APP_SHELL\s*=\s*\[([\s\S]*?)\]/.exec(readText(swPath));
-  if (!list) return console.warn('  ! sw.js: could not find the APP_SHELL list.');
-  const norm = (u) => u.replace(/^\.\//, '').split(/[?#]/)[0];
-  const shell = new Set([...list[1].matchAll(/['"]([^'"]+)['"]/g)].map((m) => norm(m[1])));
-  const refs = new Set();
-  html.replace(/<(?:script|link|img)\b[^>]*\s(?:src|href)\s*=\s*["']?([^"'\s>]+)/gi, (_, u) => {
-    if (!isExternal(u)) refs.add(norm(u));
-    return _;
-  });
-  const missing = [...refs].filter((u) => !shell.has(u));
-  const gone = [...shell].filter((u) => u && u !== '/' && !existsSync(join(ROOT, u)));
-  if (missing.length) console.warn(`  ! sw.js APP_SHELL is missing files index.html references: ${missing.join(', ')}`);
-  if (gone.length) console.warn(`  ! sw.js APP_SHELL lists files that don't exist: ${gone.join(', ')}`);
-}
-
 const stats = { styles: 0, scripts: 0, images: 0, dropped: 0, scriptList: [], styleList: [] };
 
 /** Warn about js/ and css/ files that exist but index.html never loads (forgotten <script>/<link>). */
@@ -143,11 +124,13 @@ function checkUnreferenced(html) {
 function build() {
   if (!existsSync(SRC_HTML)) fail(`index.html not found at ${SRC_HTML}`);
   let html = readText(SRC_HTML);
-  checkServiceWorkerShell(html);
   checkUnreferenced(html);
 
-  // 1) Drop the manifest link (and any service-worker-only hints).
+  // 1) Drop any manifest link (harmless no-op now that the app ships no manifest).
   html = html.replace(/[ \t]*<link\b[^>]*\brel\s*=\s*["']?manifest["']?[^>]*>[ \t]*\r?\n?/gi, '');
+
+  // 1b) Drop the desktop CSP meta: the single file inlines every script, which script-src 'self' would block.
+  html = html.replace(/[ \t]*<meta\b[^>]*http-equiv\s*=\s*["']?Content-Security-Policy["']?[^>]*>[ \t]*\r?\n?/gi, '');
 
   // 2) Inline stylesheets.
   html = html.replace(/([ \t]*)<link\b[^>]*>/gi, (tag, indent) => {

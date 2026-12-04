@@ -6,7 +6,7 @@
  *
  * 1. Syntax:    `node --check` on every .js / .mjs / .cjs file (except node_modules, dist, .git).
  * 2. Encoding:  source files must be UTF-8 without a BOM; warns about double-encoded "mojibake".
- * 3. Wiring:    every file index.html references exists, and sw.js's APP_SHELL lists all of them.
+ * 3. Wiring:    every file index.html references exists; core.js first, app.js last.
  * 4. Data:      data/seed.js + data/library.js — valid unique ids, known categories, resolvable
  *               requires (seed → seed only; library → seed or library), no self-requires, no cycles.
  * 5. Tests:     runs every tests/*.test.js.
@@ -20,7 +20,7 @@ import { spawnSync } from 'node:child_process';
 import vm from 'node:vm';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const SKIP_DIRS = new Set(['node_modules', '.git', 'dist']);
+const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'release']);
 const rel = (abs) => relative(ROOT, abs).split('\\').join('/');
 
 let errors = 0;
@@ -56,7 +56,7 @@ section('Syntax (node --check)');
 /* ------------------------------------------------------------------ 2. encoding */
 section('Encoding (UTF-8, no BOM)');
 {
-  const TEXT = new Set(['.js', '.mjs', '.cjs', '.css', '.html', '.json', '.webmanifest', '.md', '.svg']);
+  const TEXT = new Set(['.js', '.mjs', '.cjs', '.css', '.html', '.json', '.md', '.svg']);
   const MOJIBAKE = /\u00e2\u20ac|\u00c2[\u00a0-\u00bf]|\u00c3[\u0080-\u00bf]|\u00f0\u0178/;
   let n = 0;
   for (const f of files) {
@@ -73,7 +73,7 @@ section('Encoding (UTF-8, no BOM)');
 }
 
 /* ------------------------------------------------------------------ 3. wiring */
-section('index.html references & service-worker shell');
+section('index.html references');
 const html = readFileSync(join(ROOT, 'index.html'), 'utf8');
 const isExternal = (u) => /^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(u);
 const norm = (u) => decodeURIComponent(u.replace(/^\.\//, '').split(/[?#]/)[0]);
@@ -87,14 +87,6 @@ const scriptOrder = [...html.matchAll(/<script\b[^>]*\ssrc\s*=\s*["']?([^"'\s>]+
   for (const u of htmlRefs) if (!existsSync(join(ROOT, u))) err(`index.html references missing file: ${u}`);
   if (scriptOrder[0] !== 'js/core.js') err(`js/core.js must be the first script in index.html (found ${scriptOrder[0]}).`);
   if (scriptOrder[scriptOrder.length - 1] !== 'js/app.js') err('js/app.js must be the last script in index.html.');
-  const sw = existsSync(join(ROOT, 'sw.js')) ? readFileSync(join(ROOT, 'sw.js'), 'utf8') : '';
-  const list = /APP_SHELL\s*=\s*\[([\s\S]*?)\]/.exec(sw);
-  if (!list) err('sw.js: APP_SHELL list not found.');
-  else {
-    const shell = new Set([...list[1].matchAll(/['"]([^'"]+)['"]/g)].map((m) => norm(m[1])));
-    for (const u of htmlRefs) if (!shell.has(u) && !/manifest/.test(u)) err(`sw.js APP_SHELL is missing ${u} (add it and bump CACHE_VERSION).`);
-    for (const u of shell) if (u && !existsSync(join(ROOT, u))) err(`sw.js APP_SHELL lists missing file: ${u}`);
-  }
   for (const dir of ['js', 'css']) {
     for (const f of readdirSync(join(ROOT, dir))) {
       if (/\.(?:js|css)$/.test(f) && !htmlRefs.includes(`${dir}/${f}`)) warn(`${dir}/${f} is not referenced by index.html.`);

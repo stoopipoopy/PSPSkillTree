@@ -451,7 +451,7 @@
     booted = true;
     flushSeedToast();
     welcome();
-    registerSW();
+    unregisterOldSW();
   }
 
   /* ---------------- title ---------------- */
@@ -1660,17 +1660,17 @@
     };
   }
 
-  function registerSW() {
-    if (!('serviceWorker' in navigator)) return;
-    if (location.protocol !== 'http:' && location.protocol !== 'https:') return;
-    if (window.PSP_BUILD && window.PSP_BUILD.singleFile) return;
-    var register = function () {
-      try {
-        navigator.serviceWorker.register('sw.js').catch(function () { /* ignore */ });
-      } catch (err) { /* ignore */ }
-    };
-    if (document.readyState === 'complete') register();
-    else window.addEventListener('load', register);
+  /* The app no longer ships a service worker (desktop app only). Unregister any left over
+     from older hosted installs so they stop serving a stale cache. */
+  function unregisterOldSW() {
+    try {
+      if (!('serviceWorker' in navigator) || !navigator.serviceWorker.getRegistrations) return;
+      navigator.serviceWorker.getRegistrations().then(function (regs) {
+        (regs || []).forEach(function (r) {
+          try { r.unregister().catch(function () { /* ignore */ }); } catch (err) { /* ignore */ }
+        });
+      }).catch(function () { /* ignore */ });
+    } catch (err) { /* ignore */ }
   }
 
   /* ---------------- public API ---------------- */
