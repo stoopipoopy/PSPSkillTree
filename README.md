@@ -8,13 +8,14 @@ for amateur rocketry and aerospace engineering projects.
 Unlock technologies as you master them (e.g. **L1 Rocketry → L2 Rocketry**, **L2 Rocketry + Interstages → Two-Stage Rocketry**,
 **Two-Stage Rocketry + Flight Computers → Mature Two-Stage Rocketry**), and keep a dated log of builds, flights and tests on each one.
 
-## Run it
+## Run it (desktop application)
 
-No install, no build, no internet needed:
+No install, no build, no internet needed. This is a local application — it is not hosted on the web.
 
-- **Double-click `index.html`** (or `Launch Petro Space Program.cmd` on Windows), or
-- open **`dist/PetroSpaceProgram.html`** — a single self-contained file you can copy anywhere, or
-- `npm start` → <http://localhost:4173> (installable as an app / works offline via service worker).
+- **Windows:** double-click `Launch Petro Space Program.cmd`. It opens in its own app window (Edge/Chrome app mode,
+  no tabs or address bar) with a dedicated profile in `%LOCALAPPDATA%\PetroSpaceProgram`.
+- **Desktop / Start Menu shortcut:** `powershell -ExecutionPolicy Bypass -File tools\install-shortcuts.ps1`.
+- **Portable:** `dist/PetroSpaceProgram.html` is a single self-contained file you can copy anywhere and open.
 
 Your tree is saved in the browser's localStorage. Use **Export** / **Import** (JSON) to back it up or move it between browsers.
 
