@@ -2,4 +2,4 @@
 
 # PSPSkillTree
 
-Created in [T3 Code](https://t3.codes).
+A theoretical skill tree for Petro Space Program
