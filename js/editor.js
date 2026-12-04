@@ -30,6 +30,49 @@
     '🎓', '📦', '🧰', '🧲', '💨', '❄️'
   ];
   var ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+  /* Quick-start templates for the new-tech form: prefill category, icon and tags. */
+  var TEMPLATES = [
+    { key: 'milestone', label: 'Milestone', icon: '🏁', cat: 'vehicles', tags: ['milestone'],
+      hint: 'A flight, certification or program milestone',
+      titlePh: 'e.g. First Successful L2 Flight',
+      descPh: 'What does reaching this milestone prove? Date, vehicle, success criteria…' },
+    { key: 'component', label: 'Component', icon: '🔩', cat: 'structures', tags: ['component', 'hardware'],
+      hint: 'A part or subsystem you design and build',
+      titlePh: 'e.g. Composite Nose Cone',
+      descPh: 'What is this part, what does it do and what are its key requirements?' },
+    { key: 'skill', label: 'Skill', icon: '🎓', cat: 'foundations', tags: ['skill'],
+      hint: 'A skill or body of knowledge to learn',
+      titlePh: 'e.g. Orbital Mechanics Basics',
+      descPh: 'What will you be able to do once you have learned this?' },
+    { key: 'test-campaign', label: 'Test campaign', icon: '🧪', cat: 'testing', tags: ['test-campaign', 'testing'],
+      hint: 'A series of ground or flight tests',
+      titlePh: 'e.g. Motor Static-Fire Campaign',
+      descPh: 'What are you testing, how, and what counts as a pass?' }
+  ];
+
+  function copyTitle(t) {
+    var base = String(t || 'Untitled tech');
+    var suffix = ' (copy)';
+    return base.slice(0, 120 - suffix.length) + suffix;
+  }
+
+  /**
+   * Prerequisite-search relevance (lower is better, Infinity = no match):
+   * 0 title prefix · 1 a title word starts with q · 2 title contains q ·
+   * 3 id / tag / category match · 4 description match.
+   */
+  function relevance(n, q) {
+    var title = String(n.title || '').toLowerCase();
+    if (title.indexOf(q) === 0) return 0;
+    var words = title.split(/[^a-z0-9]+/i);
+    for (var i = 0; i < words.length; i++) if (words[i] && words[i].indexOf(q) === 0) return 1;
+    if (title.indexOf(q) >= 0) return 2;
+    var meta = [n.id, util.catOf(n).label, (n.tags || []).join(' ')].join(' ').toLowerCase();
+    if (meta.indexOf(q) >= 0) return 3;
+    if (String(n.description || '').toLowerCase().indexOf(q) >= 0) return 4;
+    return Infinity;
+  }
   var FOCUSABLE = 'button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), ' +
     'textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
 
@@ -221,14 +264,25 @@
     openNodeEditor(node, null);
   }
 
-  function openNodeEditor(node, presetRequires) {
+  /** Open the new-tech form prefilled from an existing node (title + " (copy)", no logs/status). */
+  function duplicate(id) {
+    var store = S();
+    var src = store && store.get(id);
+    if (!src) { util.toast('That tech no longer exists.', 'error'); return; }
+    openNodeEditor(null, (src.requires || []).slice(), src);
+  }
+
+  function openNodeEditor(node, presetRequires, dupSrc) {
     var store = S();
     if (!store) { util.toast('Data store is not ready yet.', 'error'); return; }
 
     var isEdit = !!node;
+    var dup = !isEdit && dupSrc ? dupSrc : null;
+    var src = node || dup;   // where prefilled field values come from
     var origId = isEdit ? node.id : null;
     var defaultCat = 'foundations';
-    if (!isEdit && presetRequires && presetRequires.length) {
+    if (dup && PSP.CATEGORIES[dup.category]) defaultCat = dup.category;
+    else if (!isEdit && presetRequires && presetRequires.length) {
       var firstReq = store.get(presetRequires[0]);
       if (firstReq && PSP.CATEGORIES[firstReq.category]) defaultCat = firstReq.category;
     }
@@ -236,7 +290,8 @@
     var st = {
       idTouched: isEdit,
       requires: [],
-      query: ''
+      query: '',
+      template: null
     };
     (isEdit ? (node.requires || []) : presetRequires || []).forEach(function (r) {
       if (r !== origId && store.get(r) && st.requires.indexOf(r) < 0) st.requires.push(r);
@@ -245,7 +300,8 @@
     /* --- controls --- */
     var titleIn = el('input', {
       class: 'input', type: 'text', id: util.uid('e-f'), maxlength: '120', autocomplete: 'off',
-      placeholder: 'e.g. Two-Stage Rocketry', value: isEdit ? node.title : '', required: true
+      placeholder: 'e.g. Two-Stage Rocketry', required: true,
+      value: isEdit ? node.title : dup ? copyTitle(dup.title) : ''
     });
     var idIn = el('input', {
       class: 'input e-mono', type: 'text', id: util.uid('e-f'), maxlength: '60', autocomplete: 'off',
@@ -253,7 +309,7 @@
     });
     var iconIn = el('input', {
       class: 'input e-icon-input', type: 'text', id: util.uid('e-f'), maxlength: '16', autocomplete: 'off',
-      placeholder: 'Emoji', value: isEdit ? (node.icon || '') : ''
+      placeholder: 'Emoji', value: src ? (src.icon || '') : ''
     });
     var iconPreview = el('span', { class: 'e-icon-preview', 'aria-hidden': 'true' });
     var catSel = el('select', { class: 'input e-select', id: util.uid('e-f') },
@@ -261,7 +317,7 @@
         return el('option', { value: c.key, text: c.icon + '  ' + c.label });
       })
     );
-    catSel.value = isEdit && PSP.CATEGORIES[node.category] ? node.category : defaultCat;
+    catSel.value = src && PSP.CATEGORIES[src.category] ? src.category : defaultCat;
     var catSwatch = el('span', { class: 'e-swatch', 'aria-hidden': 'true' });
     var statusSel = el('select', { class: 'input e-select', id: util.uid('e-f') },
       el('option', { value: 'none', text: 'Not started' }),
@@ -273,10 +329,13 @@
       class: 'input e-textarea', id: util.uid('e-f'), rows: '3', maxlength: '2000',
       placeholder: 'What is this tech and why does it matter? (1–3 sentences)'
     });
-    descIn.value = isEdit ? (node.description || '') : '';
+    descIn.value = src ? (src.description || '') : '';
     var tagsIn = el('input', {
       class: 'input', type: 'text', id: util.uid('e-f'), autocomplete: 'off',
-      placeholder: 'comma, separated, tags', value: isEdit ? (node.tags || []).join(', ') : ''
+      placeholder: 'comma, separated, tags', value: src ? (src.tags || []).filter(function (t) {
+        // A duplicate is a custom tech, so it should not inherit the library-origin marker.
+        return !dup || String(t).toLowerCase() !== 'library';
+      }).join(', ') : ''
     });
 
     var errs = {
@@ -312,6 +371,22 @@
     var optList = el('div', { class: 'e-options', role: 'listbox', 'aria-multiselectable': 'true', 'aria-label': 'Available prerequisites' });
     var preview = el('div', { class: 'e-preview' });
 
+    /* --- quick-start templates (fresh new techs only) --- */
+    var tplRow = null;
+    if (!isEdit && !dup) {
+      tplRow = el('div', { class: 'e-tpl-row', role: 'group', 'aria-label': 'Quick start templates' },
+        el('span', { class: 'e-tpl-label', text: 'Quick start' }),
+        TEMPLATES.map(function (t) {
+          var c = PSP.CATEGORIES[t.cat] || PSP.CATEGORIES.foundations;
+          return el('button', {
+            type: 'button', class: 'e-tpl', 'aria-pressed': 'false', title: t.hint,
+            style: { '--e-c': c.color }, dataset: { tpl: t.key },
+            'on:click': function () { applyTemplate(t); }
+          }, el('span', { class: 'e-tpl-icon', 'aria-hidden': 'true', text: t.icon }), t.label);
+        })
+      );
+    }
+
     /* --- layout --- */
     function field(label, control, extra, cls) {
       return el('div', { class: 'e-field' + (cls ? ' ' + cls : '') },
@@ -321,6 +396,7 @@
     }
 
     var form = el('form', { class: 'e-form', novalidate: true, autocomplete: 'off' },
+      tplRow,
       el('div', { class: 'e-row e-row-icon' },
         el('div', { class: 'e-field e-field-icon' },
           el('label', { class: 'e-label', for: iconIn.id, text: 'Icon' }),
@@ -360,9 +436,13 @@
     var deleteBtn = isEdit ? el('button', {
       type: 'button', class: 'btn btn-danger', 'on:click': onDelete
     }, 'Delete') : null;
+    var dupBtn = isEdit ? el('button', {
+      type: 'button', class: 'btn btn-ghost e-dup-btn', title: 'Create a new tech prefilled from this one',
+      'on:click': onDuplicate
+    }, '⧉ Duplicate') : null;
     var saveBtn = el('button', {
       type: 'button', class: 'btn btn-primary', 'on:click': function () { save(); }
-    }, isEdit ? 'Save changes' : 'Create tech');
+    }, isEdit ? 'Save changes' : dup ? 'Create copy' : 'Create tech');
 
     var snapshot;
     function values() {
@@ -372,8 +452,8 @@
 
     var m = openModal({
       kind: 'editor',
-      title: isEdit ? 'Edit tech' : 'New tech',
-      subtitle: isEdit ? node.title : 'Add a technology to your tree',
+      title: isEdit ? 'Edit tech' : dup ? 'Duplicate tech' : 'New tech',
+      subtitle: isEdit ? node.title : dup ? 'Copy of “' + dup.title + '” — logs and status are not copied' : 'Add a technology to your tree',
       isDirty: function () { return values() !== snapshot; },
       onKey: function (e) {
         if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); save(); }
@@ -390,7 +470,7 @@
       }
     });
     m.body.appendChild(form);
-    m.foot.appendChild(el('div', { class: 'e-foot-left' }, deleteBtn));
+    m.foot.appendChild(el('div', { class: 'e-foot-left' }, deleteBtn, dupBtn));
     m.foot.appendChild(el('div', { class: 'e-foot-right' },
       el('span', { class: 'e-kbd-hint' }, el('kbd', { text: navigator.platform && /Mac/i.test(navigator.platform) ? '⌘' : 'Ctrl' }), '+', el('kbd', { text: 'Enter' }), ' to save'),
       el('button', { type: 'button', class: 'btn btn-ghost', 'on:click': function () { requestClose(); } }, 'Cancel'),
@@ -476,6 +556,41 @@
         el('span', { class: 'e-preview-icon', text: iconIn.value.trim() || cat.icon }), title));
     }
 
+    function applyTemplate(t) {
+      var allTplTags = {};
+      TEMPLATES.forEach(function (x) { x.tags.forEach(function (tag) { allTplTags[tag.toLowerCase()] = true; }); });
+      var prev = st.template;
+      var turningOff = prev === t.key;
+      var kept = parseTags(tagsIn.value).filter(function (tag) { return !allTplTags[tag.toLowerCase()]; });
+      var prevTpl = TEMPLATES.filter(function (x) { return x.key === prev; })[0];
+      if (turningOff) {
+        st.template = null;
+        if (iconIn.value.trim() === t.icon) iconIn.value = '';
+        catSel.value = defaultCat;
+        tagsIn.value = kept.join(', ');
+        titleIn.placeholder = 'e.g. Two-Stage Rocketry';
+        descIn.placeholder = 'What is this tech and why does it matter? (1–3 sentences)';
+      } else {
+        st.template = t.key;
+        // Only replace the icon if the user hasn't chosen their own.
+        var curIcon = iconIn.value.trim();
+        if (!curIcon || (prevTpl && curIcon === prevTpl.icon)) iconIn.value = t.icon;
+        catSel.value = t.cat;
+        tagsIn.value = kept.concat(t.tags).join(', ');
+        titleIn.placeholder = t.titlePh;
+        descIn.placeholder = t.descPh;
+      }
+      if (tplRow) {
+        tplRow.querySelectorAll('.e-tpl').forEach(function (b) {
+          var on = b.dataset.tpl === st.template;
+          b.classList.toggle('e-on', on);
+          b.setAttribute('aria-pressed', on ? 'true' : 'false');
+        });
+      }
+      refreshCat();
+      refreshPreview();
+    }
+
     function cycleSet() {
       var blocked = new Set();
       if (!isEdit) return blocked;
@@ -537,12 +652,20 @@
       var q = st.query.trim().toLowerCase();
       var blocked = cycleSet();
       var all = store.getAll().filter(function (n) { return n.id !== origId; });
-      all.sort(function (a, b) { return String(a.title).localeCompare(String(b.title)); });
-      var shown = all.filter(function (n) {
-        if (!q) return true;
-        var cat = util.catOf(n);
-        return [n.title, n.id, cat.label, (n.tags || []).join(' ')].join(' ').toLowerCase().indexOf(q) >= 0;
-      });
+      var shown;
+      if (!q) {
+        shown = all.slice().sort(function (a, b) { return String(a.title).localeCompare(String(b.title)); });
+      } else {
+        var scored = [];
+        all.forEach(function (n) {
+          var s = relevance(n, q);
+          if (s < Infinity) scored.push({ n: n, s: s });
+        });
+        scored.sort(function (a, b) {
+          return a.s - b.s || String(a.n.title).localeCompare(String(b.n.title));
+        });
+        shown = scored.map(function (x) { return x.n; });
+      }
       optList.textContent = '';
       optCount.textContent = shown.length + ' of ' + all.length;
       if (!shown.length) {
@@ -554,21 +677,36 @@
         var cat = util.catOf(n);
         var selected = st.requires.indexOf(n.id) >= 0;
         var cyc = !selected && blocked.has(n.id);
+        var state = safeState(n.id);
+        var stInfo = (PSP.STATES && PSP.STATES[state]) || { label: state, color: 'var(--state-locked)' };
+        var tier = safeDepth(n.id) + 1;
         frag.appendChild(el('button', {
           type: 'button', class: 'e-option' + (selected ? ' e-selected' : '') + (cyc ? ' e-disabled' : ''),
           role: 'option', tabindex: '-1', 'aria-selected': selected ? 'true' : 'false',
-          'aria-disabled': cyc ? 'true' : null, title: cyc ? 'Would create a cycle' : (selected ? 'Click to remove' : 'Click to add'),
-          dataset: { id: n.id },
+          'aria-disabled': cyc ? 'true' : null,
+          title: (cyc ? 'Would create a cycle' : (selected ? 'Click to remove' : 'Click to add')) + ' · ' + stInfo.label + ' · Tier ' + tier,
+          dataset: { id: n.id, state: state },
+          style: { '--e-c': cat.color },
           'on:click': function () { if (!cyc) toggleReq(n.id, true); }
         },
-          dot(cat),
+          el('span', { class: 'e-sdot', dataset: { state: state }, style: { background: stInfo.color }, 'aria-hidden': 'true' }),
           el('span', { class: 'e-opt-icon', text: n.icon || cat.icon, 'aria-hidden': 'true' }),
           el('span', { class: 'e-opt-title', text: n.title }),
-          cyc ? el('span', { class: 'e-opt-tag', text: 'cycle' }) : el('span', { class: 'e-opt-cat', text: cat.label }),
+          el('span', { class: 'e-sr', text: ' — ' + stInfo.label + ', tier ' + tier + ', ' + cat.label }),
+          el('span', { class: 'e-opt-tier', text: 'T' + tier, 'aria-hidden': 'true' }),
+          cyc ? el('span', { class: 'e-opt-tag', text: 'cycle' }) : el('span', { class: 'e-opt-cat', text: cat.label, 'aria-hidden': 'true' }),
           el('span', { class: 'e-opt-check', 'aria-hidden': 'true', text: selected ? '✓' : '' })
         ));
       });
       optList.appendChild(frag);
+    }
+
+    function safeState(id) {
+      try { return store.stateOf ? store.stateOf(id) : 'locked'; } catch (err) { return 'locked'; }
+    }
+
+    function safeDepth(id) {
+      try { return store.depthOf ? store.depthOf(id) || 0 : 0; } catch (err) { return 0; }
     }
 
     function renderPicker() {
@@ -759,7 +897,27 @@
       });
     }
 
+    function onDuplicate() {
+      if (m.busy || current !== m) return;
+      var go = values() !== snapshot ?
+        util.confirm('Discard your unsaved changes and duplicate the saved version of this tech?', { okText: 'Discard & duplicate', danger: true }) :
+        Promise.resolve(true);
+      m.busy = true;
+      go.then(function (ok) {
+        m.busy = false;
+        if (current !== m) return;
+        if (!ok) { dupBtn.focus(); return; }
+        if (!store.get(origId)) { close(); util.toast('That tech no longer exists.', 'error'); return; }
+        var back = m.prevFocus;
+        close();
+        duplicate(origId);
+        // Return focus to whatever opened the original editor, not the (removed) Duplicate button.
+        if (current && back && document.contains(back)) current.prevFocus = back;
+      });
+    }
+
     /* --- initial render --- */
+    if (dup) idIn.value = uniqueSlug(titleIn.value);
     refreshCat();
     refreshId();
     renderPicker();
@@ -768,7 +926,7 @@
     setTimeout(function () {
       if (current !== m) return;
       titleIn.focus();
-      if (isEdit) titleIn.select();
+      if (isEdit || dup) titleIn.select();
     }, 0);
   }
 
@@ -1011,7 +1169,7 @@
           } catch (err) { failed++; console.warn('[PSP.editor] library add failed', e.id, err); }
         };
         m.batch = true;
-        try {
+        var runAll = function () {
           // Add in dependency order so links between library techs survive.
           var progress = true;
           while (pending.length && progress) {
@@ -1028,9 +1186,19 @@
             });
           }
           pending.forEach(addEntry);
+        };
+        try {
+          // One save, one undo step and one state:changed when the store supports batching.
+          if (typeof store.batch === 'function') store.batch(runAll);
+          else runAll();
+        } catch (err) {
+          console.error('[PSP.editor] library batch failed', err);
         } finally {
           m.batch = false;
         }
+        // Trust the store over our counters (a failed batch may have rolled everything back).
+        var real = targets.filter(function (e) { return !!store.get(e.id); }).length;
+        if (real !== added) { added = real; failed = targets.length - real; }
         render();
         var msg = 'Added ' + added + ' tech' + (added === 1 ? '' : 's');
         if (dropped) msg += ' — ' + dropped + ' missing prereq link' + (dropped === 1 ? '' : 's') + ' dropped';
@@ -1072,6 +1240,7 @@
     openNew: openNew,
     openEdit: openEdit,
     openLibrary: openLibrary,
+    duplicate: duplicate,
     close: close,
     isOpen: function () { return !!current; }
   };

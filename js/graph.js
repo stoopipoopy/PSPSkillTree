@@ -8,8 +8,12 @@
   var NS = 'http://www.w3.org/2000/svg';
   var NODE_W = 232, NODE_H = 64, COL_GAP = 120, ROW_GAP = 22;
   var COL_STEP = NODE_W + COL_GAP, ROW_STEP = NODE_H + ROW_GAP;
-  var MIN_K = 0.2, MAX_K = 2.5, DRAG_PX = 4;
+  // MIN_K = wheel/button zoom floor; fit may go lower (down to ABS_MIN_K) so the whole tree fits on phones.
+  // The effective zoom floor is min(MIN_K, k-that-fits-the-whole-tree), see floorK().
+  var MIN_K = 0.2, ABS_MIN_K = 0.04, MAX_K = 2.5, DRAG_PX = 4, LONG_PRESS_MS = 450;
   var SWEEPS = 8;
+  // edge routing: long edges run horizontally through free "gap rows" of the columns they cross
+  var LANE = 5, GAP_MIN = 12, ROUTE_PAD = 6;
   // title line 1 must clear the status badge (top-right); line 2 and the subtitle sit below it
   var TEXT_X = 48, TITLE_MAX = NODE_W - TEXT_X - 32, TITLE2_MAX = NODE_W - TEXT_X - 14, SUB_MAX = NODE_W - TEXT_X - 14;
   var STATE_HEX = { locked: '#55618c', available: '#e6ecff', 'in-progress': '#f59e0b', unlocked: '#22c55e' };
@@ -196,8 +200,14 @@
     pointers: new Map(), gesture: null,
     mm: { root: null, canvas: null, ctx: null, map: null, dragging: false, raf: 0 },
     measureCtx: null, measureCache: new Map(), fontKey: '',
-    reduced: false
+    reduced: false,
+    fitK: MIN_K,                       // zoom that fits the whole tree in the current view (drives floorK)
+    hl: null,                          // current hover highlight: {nodes:{id:cls[]}, edges:[rec]}
+    focusId: null, focusSet: null, preFocusT: null, focusBtn: null, focusChip: null,
+    route: null                        // routing context (column obstacles + lane counters)
   };
+
+  function floorK() { return Math.max(ABS_MIN_K, Math.min(MIN_K, S.fitK || MIN_K)); }
 
   /* ======================================================================
    * DOM helpers
@@ -406,6 +416,17 @@
     S.starPattern.setAttribute('patternTransform', 'translate(' + (t.x * 0.35).toFixed(2) + ' ' + (t.y * 0.35).toFixed(2) + ')');
     S.gridRect.setAttribute('opacity', clamp((t.k - 0.1) / 0.6, 0.25, 1).toFixed(2));
     toggle(S.svg, 'g-far', t.k < 0.45);
+    toggle(S.svg, 'g-vfar', t.k < 0.17);
+    // while the scale is changing, drop glow filters (re-rasterising blurred cards each frame is the
+    // dominant zoom cost with many nodes); restore shortly after the zoom settles.
+    if (S.lastK !== t.k) {
+      if (S.lastK != null) {
+        if (!S.zoomingT) S.svg.classList.add('g-zooming');
+        else clearTimeout(S.zoomingT);
+        S.zoomingT = setTimeout(function () { S.zoomingT = 0; S.svg.classList.remove('g-zooming'); }, 180);
+      }
+      S.lastK = t.k;
+    }
     scheduleMinimap();
   }
 
@@ -416,7 +437,7 @@
   /** Animate the view to target transform by interpolating the visible-center world point and log-zoom. */
   function animateTo(target, ms) {
     stopAnim();
-    target = { x: target.x, y: target.y, k: clamp(target.k, MIN_K, MAX_K) };
+    target = { x: target.x, y: target.y, k: clamp(target.k, ABS_MIN_K, MAX_K) };
     if (!ms || prefersReduced()) { S.t = target; applyTransform(); return; }
     var from = { x: S.t.x, y: S.t.y, k: S.t.k };
     var sz = viewSize(), cx = sz.w / 2, cy = sz.h / 2;
@@ -437,14 +458,17 @@
   }
 
   function zoomAt(px, py, k, animMs) {
-    k = clamp(k, MIN_K, MAX_K);
+    // never let a zoom *in* from below the floor snap further out, and never zoom out past the floor
+    k = clamp(k, Math.min(floorK(), S.t.k), MAX_K);
     var wx = (px - S.t.x) / S.t.k, wy = (py - S.t.y) / S.t.k;
     var target = { x: px - wx * k, y: py - wy * k, k: k };
     if (animMs) animateTo(target, animMs); else { stopAnim(); S.t = target; applyTransform(); }
   }
 
-  function contentBounds() {
-    var ids = S.layout ? S.layout.ids : [];
+  /** World-space bounds of the given node ids (default: all), including the tier header band. */
+  function contentBounds(ids) {
+    var all = !ids;
+    ids = ids || (S.layout ? S.layout.ids : []);
     if (!ids.length) return null;
     var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
     ids.forEach(function (id) {
@@ -455,8 +479,74 @@
       if (p.x + NODE_W > maxX) maxX = p.x + NODE_W;
       if (p.y + NODE_H > maxY) maxY = p.y + NODE_H;
     });
-    if (S.tierTop != null && S.tierTop < minY) minY = S.tierTop;
+    if (!isFinite(minX)) return null;
+    if (all && S.tierTop != null && S.tierTop < minY) minY = S.tierTop;
     return { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
+  }
+
+  /** Overlays inside #graph-wrap that cover the canvas (legend when expanded, minimap), wrap-relative. */
+  function overlayRects() {
+    var out = [];
+    if (!S.wrap) return out;
+    var wr = S.wrap.getBoundingClientRect();
+    function add(el) {
+      if (!el || el.hidden) return;
+      var r = el.getBoundingClientRect();
+      if (r.width < 4 || r.height < 4) return;
+      var cs = getComputedStyle(el);
+      if (cs.display === 'none' || cs.visibility === 'hidden' || +cs.opacity === 0) return;
+      out.push({ l: r.left - wr.left, t: r.top - wr.top, r: r.right - wr.left, b: r.bottom - wr.top });
+    }
+    var lg = document.getElementById('legend');
+    if (lg && !lg.classList.contains('collapsed')) add(lg);
+    if (S.mm.root) add(S.mm.root);
+    return out;
+  }
+
+  /**
+   * Best transform fitting world box b into the visible area while dodging corner overlays: each overlay
+   * either trims the area horizontally (from its side) or vertically; every combination is tried and the
+   * one giving the largest zoom wins. Returns {x,y,k} (k NOT clamped to the wheel floor).
+   */
+  function fitTransform(b, maxK) {
+    var vis = visibleRect();
+    var base = { l: 0, t: 0, r: vis.w, b: vis.h };
+    var obs = overlayRects().filter(function (o) {
+      return o.r > base.l && o.l < base.r && o.b > base.t && o.t < base.b &&
+        (o.r - o.l) < vis.w * 0.6 && (o.b - o.t) < vis.h * 0.85;
+    });
+    var best = null, combos = 1 << obs.length;
+    for (var m = 0; m < combos; m++) {
+      var a = { l: base.l, t: base.t, r: base.r, b: base.b };
+      for (var i = 0; i < obs.length; i++) {
+        var o = obs[i];
+        if (m & (1 << i)) { // trim vertically
+          if ((o.t + o.b) / 2 > (base.t + base.b) / 2) a.b = Math.min(a.b, o.t); else a.t = Math.max(a.t, o.b);
+        } else {            // trim horizontally
+          if ((o.l + o.r) / 2 < (base.l + base.r) / 2) a.l = Math.max(a.l, o.r); else a.r = Math.min(a.r, o.l);
+        }
+      }
+      var w = a.r - a.l, h = a.b - a.t;
+      if (w < 40 || h < 40) continue;
+      var pad = clamp(Math.min(w, h) * 0.06, 12, 48);
+      var k = Math.min((w - pad * 2) / Math.max(b.w, 1), (h - pad * 2) / Math.max(b.h, 1));
+      if (!best || k > best.k + 1e-6) best = { k: k, a: a };
+    }
+    if (!best) {
+      var p0 = clamp(Math.min(vis.w, vis.h) * 0.06, 8, 48);
+      best = { k: Math.min((vis.w - p0 * 2) / Math.max(b.w, 1), (vis.h - p0 * 2) / Math.max(b.h, 1)), a: base };
+    }
+    var kk = clamp(best.k, ABS_MIN_K, maxK || 1.15);
+    var cx = (best.a.l + best.a.r) / 2, cy = (best.a.t + best.a.b) / 2;
+    return { x: cx - (b.x + b.w / 2) * kk, y: cy - (b.y + b.h / 2) * kk, k: kk };
+  }
+
+  /** Recompute the whole-tree fit zoom (used as the dynamic zoom floor). */
+  function updateFitK() {
+    var vis = visibleRect();
+    if (vis.w < 10 || vis.h < 10) return;
+    var b = contentBounds();
+    S.fitK = b ? fitTransform(b).k : MIN_K;
   }
 
   function fit(animate) {
@@ -464,13 +554,12 @@
     var vis = visibleRect();
     if (vis.w < 10 || vis.h < 10) { S.needFit = true; return; }
     S.needFit = false;
-    var b = contentBounds(), target;
+    updateFitK();
+    var b = S.focusId && S.focusSet ? contentBounds(Object.keys(S.focusSet)) : contentBounds(), target;
     if (!b) {
       target = { x: vis.cx, y: vis.cy, k: 1 };
     } else {
-      var pad = 56;
-      var k = clamp(Math.min((vis.w - pad * 2) / Math.max(b.w, 1), (vis.h - pad * 2) / Math.max(b.h, 1)), MIN_K, 1.15);
-      target = { x: vis.cx - (b.x + b.w / 2) * k, y: vis.cy - (b.y + b.h / 2) * k, k: k };
+      target = fitTransform(b, S.focusId ? 1 : 1.15);
     }
     animateTo(target, animate === false ? 0 : 450);
     S.interacted = false;
@@ -479,14 +568,110 @@
   /* ======================================================================
    * Rendering
    * ==================================================================== */
-  function edgePath(a, b) {
+  function edgePath(a, b, rec) {
     var x1 = a.x + NODE_W, y1 = a.y + NODE_H / 2, x2 = b.x, y2 = b.y + NODE_H / 2;
     var dx = x2 - x1;
+    if (dx > COL_STEP && S.route) {
+      var routed = routedPath(x1, y1, x2, y2, rec);
+      if (routed) return routed;
+    }
     var c = dx >= 0 ? Math.max(36, dx * 0.5) : Math.max(90, -dx * 0.5 + 60);
     return 'M' + x1.toFixed(1) + ',' + y1.toFixed(1) +
       ' C' + (x1 + c).toFixed(1) + ',' + y1.toFixed(1) +
       ' ' + (x2 - c).toFixed(1) + ',' + y2.toFixed(1) +
       ' ' + x2.toFixed(1) + ',' + y2.toFixed(1);
+  }
+
+  /* ---- edge routing: long edges thread through free gaps of the columns they cross ---- */
+
+  /** Build per-column obstacle lists (column slot c spans x ∈ [c·COL_STEP, c·COL_STEP + NODE_W]). */
+  function buildRouteCtx() {
+    var L = S.layout;
+    if (!L) { S.route = null; return; }
+    var cols = Object.create(null);
+    L.ids.forEach(function (id) {
+      var p = S.livePos[id];
+      if (!p) return;
+      var c0 = Math.floor(p.x / COL_STEP);
+      for (var c = c0; c <= c0 + 1; c++) {
+        var sl = c * COL_STEP;
+        if (p.x < sl + NODE_W - 1 && p.x + NODE_W > sl + 1) (cols[c] = cols[c] || []).push([p.y, p.y + NODE_H]);
+      }
+    });
+    var gaps = Object.create(null);
+    Object.keys(cols).forEach(function (c) {
+      var iv = cols[c].sort(function (a, b) { return a[0] - b[0]; });
+      var merged = [];
+      iv.forEach(function (r) {
+        var last = merged[merged.length - 1];
+        if (last && r[0] <= last[1] + GAP_MIN) last[1] = Math.max(last[1], r[1]);
+        else merged.push([r[0], r[1]]);
+      });
+      // free intervals: above the first block, between blocks, below the last block
+      var g = [{ y0: -Infinity, y1: merged[0][0], kind: 'top' }];
+      for (var i = 0; i < merged.length - 1; i++) g.push({ y0: merged[i][1], y1: merged[i + 1][0], kind: 'mid' });
+      g.push({ y0: merged[merged.length - 1][1], y1: Infinity, kind: 'bot' });
+      gaps[c] = g;
+    });
+    S.route = { gaps: gaps, lanes: Object.create(null) };
+  }
+
+  function laneOffset(n) { return n === 0 ? 0 : (n % 2 ? 1 : -1) * Math.ceil(n / 2); }
+
+  /** Pick the y (with a lane offset when several edges share a gap) where an edge crosses column c. */
+  function crossY(c, desired, rec) {
+    var R = S.route, gaps = R.gaps[c];
+    if (!gaps) return desired;
+    var best = null, bestD = Infinity, gi;
+    for (var i = 0; i < gaps.length; i++) {
+      var g = gaps[i];
+      var lo = g.y0 + ROUTE_PAD, hi = g.y1 - ROUTE_PAD;
+      if (hi < lo) continue;
+      if (desired >= lo && desired <= hi) return desired; // the straight course is already free
+      var d = desired < lo ? lo - desired : desired - hi;
+      if (d < bestD) { bestD = d; best = g; gi = i; }
+    }
+    if (!best) return desired;
+    // lanes: reuse this edge's lane in this gap if known, else take the next free one
+    var key = c + ':' + gi, lanes = rec ? (rec.lanes || (rec.lanes = Object.create(null))) : null, n;
+    if (lanes && lanes[key] != null && !R.counting) n = lanes[key];
+    else if (R.counting) { n = R.lanes[key] = (R.lanes[key] == null ? 0 : R.lanes[key] + 1); if (lanes) lanes[key] = n; }
+    else n = 0;
+    if (best.kind === 'top') return best.y1 - ROUTE_PAD - 8 - n * LANE * 1.6;
+    if (best.kind === 'bot') return best.y0 + ROUTE_PAD + 8 + n * LANE * 1.6;
+    var cap = Math.max(0, Math.floor((best.y1 - best.y0 - ROUTE_PAD * 2) / (2 * LANE)));
+    var off = cap ? laneOffset(n % (2 * cap + 1)) * LANE : 0;
+    return (best.y0 + best.y1) / 2 + off;
+  }
+
+  /** Smooth piecewise path: cubic hops between columns, straight runs through each crossed column. */
+  function routedPath(x1, y1, x2, y2, rec) {
+    var cFirst = Math.ceil((x1 + 20) / COL_STEP), cLast = Math.floor((x2 - 20 - NODE_W) / COL_STEP);
+    if (cLast < cFirst) return null;
+    var pts = [], px = x1, py = y1, any = false;
+    for (var c = cFirst; c <= cLast; c++) {
+      var sl = c * COL_STEP, sr = sl + NODE_W, mid = (sl + sr) / 2;
+      var desired = py + (y2 - py) * ((mid - px) / Math.max(1, x2 - px));
+      var y = crossY(c, desired, rec);
+      if (y !== desired) any = true;
+      pts.push([sl - 10, y], [sr + 10, y]);
+      px = sr + 10; py = y;
+    }
+    if (!any) return null; // nothing in the way: keep the classic single curve
+    var d = 'M' + x1.toFixed(1) + ',' + y1.toFixed(1);
+    var cx = x1, cy = y1;
+    function hop(nx, ny) {
+      var h = Math.max(24, (nx - cx) * 0.5);
+      d += ' C' + (cx + h).toFixed(1) + ',' + cy.toFixed(1) + ' ' + (nx - h).toFixed(1) + ',' + ny.toFixed(1) + ' ' + nx.toFixed(1) + ',' + ny.toFixed(1);
+      cx = nx; cy = ny;
+    }
+    for (var i = 0; i < pts.length; i += 2) {
+      hop(pts[i][0], pts[i][1]);
+      d += ' L' + pts[i + 1][0].toFixed(1) + ',' + pts[i + 1][1].toFixed(1);
+      cx = pts[i + 1][0]; cy = pts[i + 1][1];
+    }
+    hop(x2, y2);
+    return d;
   }
 
   function stateOf(id) {
@@ -593,7 +778,9 @@
   function updateEdge(rec) {
     var a = S.livePos[rec.from], b = S.livePos[rec.to];
     if (!a || !b) return;
-    var d = edgePath(a, b);
+    var d = edgePath(a, b, rec);
+    if (d === rec.d) return;
+    rec.d = d;
     for (var i = 0; i < rec.paths.length; i++) rec.paths[i].setAttribute('d', d);
   }
 
@@ -604,7 +791,15 @@
 
   function positionAll() {
     Object.keys(S.nodeEls).forEach(positionNode);
-    S.edgeEls.forEach(updateEdge);
+    buildRouteCtx();
+    if (!S.route) { S.edgeEls.forEach(updateEdge); return; }
+    // assign lanes deterministically: edges ordered by source y then target y
+    S.route.counting = true;
+    S.edgeEls.slice().sort(function (r1, r2) {
+      var a1 = S.livePos[r1.from], a2 = S.livePos[r2.from], b1 = S.livePos[r1.to], b2 = S.livePos[r2.to];
+      return ((a1 ? a1.y : 0) - (a2 ? a2.y : 0)) || ((b1 ? b1.y : 0) - (b2 ? b2.y : 0));
+    }).forEach(function (rec) { rec.lanes = null; updateEdge(rec); });
+    S.route.counting = false;
   }
 
   function buildTiers() {
@@ -674,13 +869,19 @@
     computeMatches();
     applyFilterClasses();
     applySelection();
+    S.hl = null;
     applyHover();
+    applyFocusMode(true);
     if (focusId && S.nodeEls[focusId]) { S.restoringFocus = true; try { S.nodeEls[focusId].focus({ preventScroll: true }); } catch (e) { /* ignore */ } S.restoringFocus = false; }
 
     if (S.firstRender || S.needFit) {
+      var first = S.firstRender;
       S.firstRender = false;
       fit(false);
+      // overlays (legend, panel) are filled in after graph.init(): refit once they exist
+      if (first) requestAnimationFrame(function () { if (!S.interacted) fit(false); });
     } else {
+      updateFitK();
       applyTransform();
     }
     scheduleMinimap();
@@ -725,6 +926,7 @@
         S.livePos[id] = dragId === id && old[id] ? old[id] : { x: target[id].x, y: target[id].y };
       });
       positionAll();
+      updateFitK();
       scheduleMinimap();
     }
     if (!moved || prefersReduced()) { finish(); return; }
@@ -807,27 +1009,144 @@
     return out;
   }
 
+  function descendantsOf(id) {
+    var out = Object.create(null), stack = [id], L = S.layout;
+    while (stack.length) {
+      var cur = stack.pop();
+      var cs = L.succs[cur] || [];
+      for (var i = 0; i < cs.length; i++) {
+        if (!out[cs[i]]) { out[cs[i]] = true; stack.push(cs[i]); }
+      }
+    }
+    return out;
+  }
+
+  var HL_CLASSES = ['g-hl', 'g-hl-anc', 'g-hl-child', 'g-hl-self'];
+
+  /** Hover chain highlight. Only touches the elements whose classes actually change (cheap with 200+ nodes). */
   function applyHover() {
     var h = S.hoverId && S.nodeEls[S.hoverId] ? S.hoverId : null;
+    var prev = S.hl;
+    var next = { nodes: Object.create(null), edges: [] };
+    if (h) {
+      var anc = ancestorsOf(h), kids = Object.create(null);
+      (S.layout.succs[h] || []).forEach(function (c) { kids[c] = true; });
+      next.nodes[h] = 'g-hl g-hl-self';
+      Object.keys(anc).forEach(function (id) { next.nodes[id] = 'g-hl g-hl-anc'; });
+      Object.keys(kids).forEach(function (id) { if (!anc[id]) next.nodes[id] = 'g-hl g-hl-child'; });
+      (S.edgesByNode[h] || []).forEach(function (rec) { if (rec.to === h || rec.from === h) next.edges.push(rec); });
+      Object.keys(anc).forEach(function (id) {
+        (S.edgesByNode[id] || []).forEach(function (rec) {
+          if (rec.from === id && (rec.to === h || anc[rec.to])) next.edges.push(rec);
+        });
+      });
+    }
+    if (prev) {
+      Object.keys(prev.nodes).forEach(function (id) {
+        if (next.nodes[id] === prev.nodes[id]) return;
+        var el = S.nodeEls[id];
+        if (el) el.classList.remove.apply(el.classList, HL_CLASSES);
+      });
+      prev.edges.forEach(function (rec) { if (next.edges.indexOf(rec) < 0) rec.g.classList.remove('g-hl'); });
+    }
+    Object.keys(next.nodes).forEach(function (id) {
+      if (prev && prev.nodes[id] === next.nodes[id]) return;
+      var el = S.nodeEls[id];
+      if (el) el.classList.add.apply(el.classList, next.nodes[id].split(' '));
+    });
+    next.edges.forEach(function (rec) { rec.g.classList.add('g-hl'); });
+    S.hl = next;
     toggle(S.svg, 'g-hovering', !!h);
-    if (!h) {
-      Object.keys(S.nodeEls).forEach(function (id) { S.nodeEls[id].classList.remove('g-hl', 'g-hl-anc', 'g-hl-child', 'g-hl-self'); });
-      S.edgeEls.forEach(function (rec) { rec.g.classList.remove('g-hl'); });
+  }
+
+  /* ---- focus mode: show only a node's full ancestor + descendant chain ---- */
+  function applyFocusMode(fromRender) {
+    var id = S.focusId;
+    if (id && !S.nodeEls[id]) { id = S.focusId = null; S.preFocusT = null; }
+    var set = null;
+    if (id) {
+      set = Object.create(null);
+      set[id] = true;
+      var anc = ancestorsOf(id), desc = descendantsOf(id), k;
+      for (k in anc) set[k] = true;
+      for (k in desc) set[k] = true;
+    }
+    S.focusSet = set;
+    Object.keys(S.nodeEls).forEach(function (nid) {
+      var out = !!set && !set[nid], el = S.nodeEls[nid];
+      if (el.classList.contains('g-fo-out') !== out) {
+        el.classList.toggle('g-fo-out', out);
+        el.setAttribute('tabindex', out ? '-1' : '0');
+        if (out) el.setAttribute('aria-hidden', 'true'); else el.removeAttribute('aria-hidden');
+      }
+      toggle(el, 'g-fo-root', nid === id);
+    });
+    S.edgeEls.forEach(function (rec) { toggle(rec.g, 'g-fo-out', !!set && !(set[rec.from] && set[rec.to])); });
+    toggle(S.svg, 'g-focusmode', !!set);
+    if (S.focusBtn) {
+      S.focusBtn.setAttribute('aria-pressed', set ? 'true' : 'false');
+      S.focusBtn.classList.toggle('g-mm-on', !!set);
+    }
+    renderFocusChip();
+    if (!fromRender) scheduleMinimap();
+  }
+
+  function renderFocusChip() {
+    if (!S.wrap) return;
+    var chip = S.focusChip;
+    if (!S.focusId) { if (chip) chip.hidden = true; return; }
+    if (!chip) {
+      chip = S.focusChip = document.createElement('div');
+      chip.className = 'g-focus-chip';
+      chip.setAttribute('role', 'status');
+      var label = document.createElement('span');
+      label.className = 'g-focus-label';
+      var x = document.createElement('button');
+      x.type = 'button';
+      x.className = 'g-focus-exit';
+      x.textContent = 'Exit focus · Esc';
+      x.addEventListener('click', function () { setFocusMode(null); });
+      chip.appendChild(label);
+      chip.appendChild(x);
+      S.wrap.appendChild(chip);
+    }
+    var n = S.nodeMap[S.focusId], count = S.focusSet ? Object.keys(S.focusSet).length : 0;
+    chip.firstChild.textContent = '◎ Focus: ' + ((n && n.title) || S.focusId) + ' — ' + count + ' tech' + (count === 1 ? '' : 's') + ' in chain';
+    chip.hidden = false;
+  }
+
+  /** Enter focus mode on `id` (null exits). Entering fits the subgraph; exiting restores the previous view. */
+  function setFocusMode(id) {
+    id = id && S.nodeMap[id] ? id : null;
+    if (id === S.focusId) return;
+    var wasOn = !!S.focusId;
+    if (id && !wasOn) S.preFocusT = { x: S.t.x, y: S.t.y, k: S.t.k };
+    S.focusId = id;
+    applyFocusMode(false);
+    if (id) {
+      fit(true);
+      S.interacted = true; // a resize must not throw the user back to the full-tree fit
+    } else if (wasOn) {
+      var back = S.preFocusT;
+      S.preFocusT = null;
+      if (back) animateTo(back, 420);
+    }
+    if (PSP.bus) PSP.bus.emit('graph:focusmode', { id: id });
+  }
+
+  function toggleFocusMode() {
+    if (S.focusId) { setFocusMode(null); return; }
+    var target = S.selectedId;
+    if (!target) {
+      var ae = document.activeElement;
+      var g = ae && ae.closest && S.gNodes && S.gNodes.contains(ae) ? ae.closest('.g-node') : null;
+      target = g ? g.getAttribute('data-id') : null;
+    }
+    if (!target) {
+      if (PSP.util && PSP.util.toast) PSP.util.toast('Select a tech first, then press P to focus on its chain.', 'info');
       return;
     }
-    var anc = ancestorsOf(h), kids = Object.create(null);
-    (S.layout.succs[h] || []).forEach(function (c) { kids[c] = true; });
-    Object.keys(S.nodeEls).forEach(function (id) {
-      var el = S.nodeEls[id];
-      toggle(el, 'g-hl', id === h || anc[id] || kids[id]);
-      toggle(el, 'g-hl-self', id === h);
-      toggle(el, 'g-hl-anc', !!anc[id]);
-      toggle(el, 'g-hl-child', !!kids[id] && !anc[id]);
-    });
-    S.edgeEls.forEach(function (rec) {
-      var on = (anc[rec.from] && (rec.to === h || anc[rec.to])) || (rec.from === h && kids[rec.to]);
-      toggle(rec.g, 'g-hl', !!on);
-    });
+    setFocusMode(target);
   }
 
   function setHover(id) {
@@ -881,6 +1200,8 @@
    * ==================================================================== */
   function focus(id) {
     if (!S.inited || !id || !S.nodeMap[id]) return;
+    // focusing a tech hidden by focus mode leaves focus mode (without restoring the old view)
+    if (S.focusId && S.focusSet && !S.focusSet[id]) { S.preFocusT = null; setFocusMode(null); }
     if (S.selectedId !== id) {
       S.selectedId = id;
       applySelection();
@@ -922,7 +1243,7 @@
   }
   function endNodeDragVisual() {
     S.svg.classList.remove('g-dragging', 'g-panning');
-    Object.keys(S.nodeEls).forEach(function (id) { S.nodeEls[id].classList.remove('g-dragged'); });
+    Object.keys(S.nodeEls).forEach(function (id) { S.nodeEls[id].classList.remove('g-dragged', 'g-lifted'); });
   }
   function revertNodeDrag(g) {
     if (g && g.type === 'node' && g.moved && S.livePos[g.id]) {
@@ -943,6 +1264,7 @@
     S.pointers.set(e.pointerId, p);
 
     if (S.pointers.size === 2) {
+      clearTimeout(S.longPress);
       revertNodeDrag(S.gesture);
       endNodeDragVisual();
       var pi = pinchInfo();
@@ -952,7 +1274,17 @@
     if (S.pointers.size > 2) return;
 
     var id = nodeIdFromEvent(e);
-    if (id && e.button === 0 && S.livePos[id]) {
+    if (id && e.pointerType === 'touch' && S.livePos[id]) {
+      // touch: one finger on a node pans (nodes fill the screen on phones); a long press picks it up to drag
+      var gst = S.gesture = { type: 'pan', start: p, t0: { x: S.t.x, y: S.t.y, k: S.t.k }, moved: false, pointerId: e.pointerId, onNode: true, nodeId: id };
+      clearTimeout(S.longPress);
+      S.longPress = setTimeout(function () {
+        if (S.gesture !== gst || gst.moved || !S.livePos[id] || S.pointers.size !== 1) return;
+        S.gesture = { type: 'node', id: id, start: gst.start, origin: { x: S.livePos[id].x, y: S.livePos[id].y }, moved: false, pointerId: gst.pointerId, touchLift: true };
+        if (S.nodeEls[id]) S.nodeEls[id].classList.add('g-lifted');
+        try { if (navigator.vibrate) navigator.vibrate(12); } catch (err) { /* ignore */ }
+      }, LONG_PRESS_MS);
+    } else if (id && e.button === 0 && S.livePos[id]) {
       S.gesture = { type: 'node', id: id, start: p, origin: { x: S.livePos[id].x, y: S.livePos[id].y }, moved: false, pointerId: e.pointerId };
     } else {
       S.gesture = { type: 'pan', start: p, t0: { x: S.t.x, y: S.t.y, k: S.t.k }, moved: false, pointerId: e.pointerId, onNode: !!id };
@@ -970,7 +1302,7 @@
     if (g.type === 'pinch') {
       if (S.pointers.size < 2) return;
       var pi = pinchInfo();
-      var k = clamp(g.t0.k * pi.dist / g.dist, MIN_K, MAX_K);
+      var k = clamp(g.t0.k * pi.dist / g.dist, Math.min(floorK(), g.t0.k), MAX_K);
       var wx = (g.mid.x - g.t0.x) / g.t0.k, wy = (g.mid.y - g.t0.y) / g.t0.k;
       S.t = { x: pi.mid.x - wx * k, y: pi.mid.y - wy * k, k: k };
       S.interacted = true;
@@ -1005,6 +1337,7 @@
   function onPointerUp(e) {
     if (!S.pointers.has(e.pointerId)) return;
     S.pointers.delete(e.pointerId);
+    clearTimeout(S.longPress);
     try { S.svg.releasePointerCapture(e.pointerId); } catch (err) { /* ignore */ }
     var g = S.gesture;
     if (!g) return;
@@ -1019,7 +1352,10 @@
     endNodeDragVisual();
 
     if (g.type === 'pan') {
-      if (!g.moved && !g.onNode && (e.pointerType !== 'mouse' || e.button === 0)) PSP.bus.emit('node:select', { id: null });
+      if (!g.moved && g.nodeId) {
+        var tid = g.nodeId;
+        setTimeout(function () { PSP.bus.emit('node:select', { id: tid }); }, 0);
+      } else if (!g.moved && !g.onNode && (e.pointerType !== 'mouse' || e.button === 0)) PSP.bus.emit('node:select', { id: null });
     } else if (g.type === 'node') {
       if (g.moved) {
         var p = S.livePos[g.id];
@@ -1042,6 +1378,7 @@
 
   function onPointerCancel(e) {
     S.pointers.delete(e.pointerId);
+    clearTimeout(S.longPress);
     var g = S.gesture;
     if (g && (g.pointerId === e.pointerId || g.type === 'pinch' || g.type === 'none')) {
       revertNodeDrag(g);
@@ -1075,7 +1412,18 @@
   }
 
   function onKeyDown(e) {
+    var arrow = e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowDown';
     var id = nodeIdFromEvent(e);
+    if (arrow && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      var next = id ? neighborInDirection(id, e.key) : (S.selectedId && navigable(S.selectedId) ? S.selectedId : nearestToCenter());
+      e.preventDefault();
+      if (next && S.nodeEls[next]) {
+        S.kbNav = true;
+        try { S.nodeEls[next].focus({ preventScroll: true }); } catch (err) { S.nodeEls[next].focus(); }
+        S.kbNav = false;
+      }
+      return;
+    }
     if (!id) return;
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
@@ -1084,17 +1432,66 @@
     }
   }
 
+  function navigable(id) { return !!S.livePos[id] && !!S.nodeEls[id] && !(S.focusSet && !S.focusSet[id]); }
+
+  function nearestToCenter() {
+    var vis = visibleRect(), t = S.t, best = null, bestD = Infinity;
+    var wx = (vis.cx - t.x) / t.k, wy = (vis.cy - t.y) / t.k;
+    Object.keys(S.nodeEls).forEach(function (id) {
+      if (!navigable(id)) return;
+      var p = S.livePos[id], d = Math.hypot(p.x + NODE_W / 2 - wx, p.y + NODE_H / 2 - wy);
+      if (d < bestD) { bestD = d; best = id; }
+    });
+    return best;
+  }
+
+  /**
+   * Nearest node from `id` in an arrow direction. Left = prerequisite side, Right = children side
+   * (direct prereqs/children are preferred), Up/Down = within the same column (falls back to anywhere).
+   */
+  function neighborInDirection(id, key) {
+    var p = S.livePos[id];
+    if (!p) return null;
+    var cx = p.x + NODE_W / 2, cy = p.y + NODE_H / 2;
+    var L = S.layout, linked = Object.create(null);
+    if (key === 'ArrowLeft') (L.preds[id] || []).forEach(function (q) { linked[q] = true; });
+    if (key === 'ArrowRight') (L.succs[id] || []).forEach(function (q) { linked[q] = true; });
+    var best = null, bestS = Infinity, fallback = null, fallbackS = Infinity;
+    Object.keys(S.nodeEls).forEach(function (o) {
+      if (o === id || !navigable(o)) return;
+      var q = S.livePos[o], dx = q.x + NODE_W / 2 - cx, dy = q.y + NODE_H / 2 - cy, s;
+      if (key === 'ArrowLeft' || key === 'ArrowRight') {
+        if (key === 'ArrowLeft' ? dx > -NODE_W * 0.5 : dx < NODE_W * 0.5) return;
+        s = Math.abs(dx) + Math.abs(dy) * 2.2;
+        if (linked[o]) s *= 0.45; // direct prerequisite / child wins over a merely closer card
+        if (s < bestS) { bestS = s; best = o; }
+      } else {
+        if (key === 'ArrowUp' ? dy > -NODE_H * 0.5 : dy < NODE_H * 0.5) return;
+        if (Math.abs(dx) < NODE_W * 0.6) { s = Math.abs(dy) + Math.abs(dx); if (s < bestS) { bestS = s; best = o; } }
+        else { s = Math.abs(dy) + Math.abs(dx) * 2.5; if (s < fallbackS) { fallbackS = s; fallback = o; } }
+      }
+    });
+    return best || fallback;
+  }
+
   function onFocusIn(e) {
     if (S.restoringFocus) return;
     var id = nodeIdFromEvent(e);
     if (!id || !S.livePos[id]) return;
     // keep keyboard-focused nodes visible
     var p = S.livePos[id], vis = visibleRect(), t = S.t;
+    if (t.k < 0.35 && S.kbNav) {
+      // too far out to read: bring the focused card up to a legible zoom, centered
+      var kk = 0.75;
+      animateTo({ x: vis.cx - (p.x + NODE_W / 2) * kk, y: vis.cy - (p.y + NODE_H / 2) * kk, k: kk }, 320);
+      S.interacted = true;
+      return;
+    }
     var sx = p.x * t.k + t.x, sy = p.y * t.k + t.y, sw = NODE_W * t.k, sh = NODE_H * t.k, m = 24;
     var nx = t.x, ny = t.y;
     if (sx < m) nx += m - sx; else if (sx + sw > vis.w - m) nx -= sx + sw - (vis.w - m);
     if (sy < m) ny += m - sy; else if (sy + sh > vis.h - m) ny -= sy + sh - (vis.h - m);
-    if (nx !== t.x || ny !== t.y) animateTo({ x: nx, y: ny, k: t.k }, 220);
+    if (nx !== t.x || ny !== t.y) { animateTo({ x: nx, y: ny, k: t.k }, 220); S.interacted = true; }
   }
 
   /* ======================================================================
@@ -1131,6 +1528,9 @@
     S.mm.zoomLabel.classList.add('g-mm-pct');
     btn('+', 'Zoom in', function () { zoomCenter(1.3); });
     btn('⤢', 'Fit tree to view', function () { fit(true); });
+    S.focusBtn = btn('◎', 'Focus mode: show only the selected tech’s chain (P)', toggleFocusMode);
+    S.focusBtn.classList.add('g-mm-focus');
+    S.focusBtn.setAttribute('aria-pressed', 'false');
     root.appendChild(bar);
 
     S.mm.root = root;
@@ -1213,13 +1613,13 @@
     ctx.stroke();
 
     // nodes
-    var m = S.matches;
+    var m = S.matches, fs = S.focusSet;
     var nw = Math.max(3, NODE_W * s), nh = Math.max(2, NODE_H * s);
     S.layout.ids.forEach(function (id) {
       var p = S.livePos[id];
       if (!p) return;
       var st = S.states[id];
-      ctx.globalAlpha = m && !m[id] ? 0.18 : st === 'locked' ? 0.85 : 1;
+      ctx.globalAlpha = fs && !fs[id] ? 0.1 : m && !m[id] ? 0.18 : st === 'locked' ? 0.85 : 1;
       ctx.fillStyle = st === 'locked' ? '#4a5680' : (colors[st] || colors.locked);
       ctx.fillRect(p.x * s + ox, p.y * s + oy, nw, nh);
     });
@@ -1255,7 +1655,32 @@
       S.t = { x: S.t.x + (sz.w - prev.w) / 2, y: S.t.y + (sz.h - prev.h) / 2, k: S.t.k };
       applyTransform();
     }
+    if (S.interacted) updateFitK();
     scheduleMinimap();
+  }
+
+  function isTyping(t) {
+    if (!t || t === document.body) return false;
+    var tag = (t.tagName || '').toLowerCase();
+    return tag === 'input' || tag === 'textarea' || tag === 'select' || !!t.isContentEditable;
+  }
+  function modalOpen() {
+    var root = document.getElementById('modal-root');
+    return !!((root && root.children.length) || document.querySelector('dialog[open]') || document.querySelector('.app-modal-backdrop'));
+  }
+
+  /** Global keys owned by the graph: P toggles focus mode, Esc leaves it (before the panel closes). */
+  function onDocKeyDown(e) {
+    if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (isTyping(e.target) || modalOpen()) return;
+    if (e.key === 'Escape') {
+      if (!S.focusId || document.querySelector('.menu:not([hidden])')) return;
+      e.preventDefault();
+      setFocusMode(null);
+    } else if ((e.key === 'p' || e.key === 'P') && !e.repeat) {
+      e.preventDefault();
+      toggleFocusMode();
+    }
   }
 
   function init() {
@@ -1274,7 +1699,9 @@
     svg.addEventListener('pointermove', onPointerMove);
     svg.addEventListener('pointerup', onPointerUp);
     svg.addEventListener('pointercancel', onPointerCancel);
-    svg.addEventListener('lostpointercapture', function (e) { if (S.pointers.has(e.pointerId)) onPointerUp(e); });
+    // only the capture *we* took on the svg counts; touch's implicit capture on the hit element is
+    // released when we re-capture to the svg, and that bubbling event must not end the gesture
+    svg.addEventListener('lostpointercapture', function (e) { if (e.target === svg && S.pointers.has(e.pointerId)) onPointerUp(e); });
     window.addEventListener('pointerup', function (e) { if (S.pointers.has(e.pointerId)) onPointerUp(e); });
     svg.addEventListener('wheel', onWheel, { passive: false });
     svg.addEventListener('dblclick', onDblClick);
@@ -1283,9 +1710,16 @@
     svg.addEventListener('keydown', onKeyDown);
     svg.addEventListener('focusin', onFocusIn);
     svg.addEventListener('contextmenu', function (e) { if (S.gesture && S.gesture.moved) e.preventDefault(); });
+    document.addEventListener('keydown', onDocKeyDown);
 
     if (typeof ResizeObserver === 'function') {
       new ResizeObserver(PSP.util.debounce(onResize, 60)).observe(S.wrap);
+      // legend expand/collapse changes the usable area: refit if the user hasn't taken over the view
+      var lg = document.getElementById('legend');
+      if (lg) new ResizeObserver(PSP.util.debounce(function () {
+        if (!S.inited) return;
+        if (!S.interacted && !S.anim && !S.focusId) fit(true); else updateFitK();
+      }, 120)).observe(lg);
     } else {
       window.addEventListener('resize', PSP.util.debounce(onResize, 100));
     }
@@ -1314,6 +1748,10 @@
     fit: function (animate) { fit(animate !== false); },
     zoomBy: function (f) { var v = visibleRect(); zoomAt(v.cx, v.cy, S.t.k * (f || 1.25), 200); },
     getTransform: function () { return { x: S.t.x, y: S.t.y, k: S.t.k }; },
+    /** Focus mode: show only `id`'s ancestor+descendant chain (null exits). Emits 'graph:focusmode' {id}. */
+    setFocusMode: function (id) { setFocusMode(id || null); },
+    getFocusMode: function () { return S.focusId; },
+    toggleFocusMode: toggleFocusMode,
     /** Pure, DOM-free layout (exposed for tests). */
     computeLayout: computeLayout,
     NODE_W: NODE_W,

@@ -41,7 +41,7 @@ function makeStorage(initial) {
 /** Builds a fresh sandbox with core.js, the fixtures and store.js loaded. */
 function makeEnv(opts) {
   opts = opts || {};
-  var ctx = { console: console, setTimeout: setTimeout, clearTimeout: clearTimeout, Date: Date, Math: Math, JSON: JSON };
+  var ctx = { console: console, setTimeout: setTimeout, clearTimeout: clearTimeout, Date: opts.Date || Date, Math: Math, JSON: JSON };
   ctx.window = ctx;
   if (opts.noStorage) {
     Object.defineProperty(ctx, 'localStorage', { get: function () { throw new Error('SecurityError'); } });
@@ -54,10 +54,26 @@ function makeEnv(opts) {
   ctx.PSP.LIBRARY = JSON.parse(JSON.stringify(LIBRARY));
   vm.runInContext(STORE_SRC, ctx, { filename: 'store.js' });
   var events = [];
+  var hevents = [];
   ctx.PSP.bus.on('state:changed', function (p) { events.push(p); });
+  ctx.PSP.bus.on('history:changed', function (p) { hevents.push(p); });
   if (!opts.skipInit) ctx.PSP.store.init();
-  return { ctx: ctx, PSP: ctx.PSP, store: ctx.PSP.store, storage: opts.noStorage ? null : ctx.localStorage, events: events };
+  return { ctx: ctx, PSP: ctx.PSP, store: ctx.PSP.store, storage: opts.noStorage ? null : ctx.localStorage, events: events, hevents: hevents };
 }
+
+/** A controllable clock: env Date whose "now" is clock.t (ms). */
+function makeClock(start) {
+  var clock = { t: start || Date.UTC(2026, 11, 1, 12, 0, 0) };
+  class FakeDate extends Date {
+    constructor() { if (arguments.length) super(...arguments); else super(clock.t); }
+    static now() { return clock.t; }
+  }
+  clock.Date = FakeDate;
+  clock.advance = function (ms) { clock.t += ms; };
+  return clock;
+}
+var MIN = 60 * 1000;
+var BKEY = 'psp.techtree.backups';
 
 // Objects from the vm context have a different prototype realm; normalize for deepStrictEqual.
 function plain(v) { return JSON.parse(JSON.stringify(v)); }
@@ -486,6 +502,413 @@ test('addFromLibrary copies entry, tags it, drops missing requires', function ()
 test('methods lazily init if init() was not called', function () {
   var env = makeEnv({ skipInit: true });
   assert.strictEqual(env.store.getAll().length, SEED.length);
+});
+
+console.log('\nRound 2: history / batch / backups');
+
+test('undo/redo basics, canUndo/canRedo, events', function () {
+  var env = makeEnv();
+  var s = env.store;
+  assert.strictEqual(s.canUndo(), false);
+  assert.strictEqual(s.canRedo(), false);
+  assert.strictEqual(s.undo(), false);
+  assert.strictEqual(s.redo(), false);
+  var before = plain(s.getAll());
+  s.setStatus('basics', 'unlocked');
+  s.addLog('basics', { title: 'Flight' });
+  assert.strictEqual(s.canUndo(), true);
+  assert.deepStrictEqual(plain(env.hevents[env.hevents.length - 1]), { canUndo: true, canRedo: false });
+  var afterTwo = plain(s.getAll());
+  assert.strictEqual(s.undo(), true);
+  assert.strictEqual(env.events[env.events.length - 1].reason, 'undo');
+  assert.strictEqual(s.get('basics').log.length, 0);
+  assert.strictEqual(s.get('basics').status, 'unlocked');
+  assert.deepStrictEqual(plain(env.hevents[env.hevents.length - 1]), { canUndo: true, canRedo: true });
+  assert.strictEqual(s.undo(), true);
+  assert.deepStrictEqual(plain(s.getAll()), before);
+  assert.strictEqual(s.canUndo(), false);
+  assert.strictEqual(persisted(env).nodes.find(function (n) { return n.id === 'basics'; }).status, 'none', 'undo persisted');
+  assert.strictEqual(s.redo(), true);
+  assert.strictEqual(env.events[env.events.length - 1].reason, 'redo');
+  assert.strictEqual(s.redo(), true);
+  assert.deepStrictEqual(plain(s.getAll()), afterTwo);
+  assert.strictEqual(s.canRedo(), false);
+  assert.strictEqual(s.redo(), false);
+  // derived caches are rebuilt after undo
+  s.update('flight-computers', { requires: ['l2-rocketry'] });
+  assert.strictEqual(s.depthOf('flight-computers'), 3);
+  s.undo();
+  assert.strictEqual(s.depthOf('flight-computers'), 0);
+  assert.strictEqual(s.stateOf('l1-rocketry'), 'available');
+});
+
+test('new mutation clears redo; no-op mutations add no step; history:changed after every mutation', function () {
+  var env = makeEnv();
+  var s = env.store;
+  s.setTitle('A');
+  s.setTitle('B');
+  s.undo();
+  assert.strictEqual(s.title, 'A');
+  assert.strictEqual(s.canRedo(), true);
+  s.add({ title: 'New' });
+  assert.strictEqual(s.canRedo(), false);
+  var h = env.hevents.length;
+  s.setPos('basics', null);         // already null -> no-op
+  assert.strictEqual(env.hevents.length, h + 1, 'history:changed still emitted');
+  s.undo();
+  assert.strictEqual(s.get('new'), undefined, 'no-op did not create an empty step');
+  assert.strictEqual(s.title, 'A');
+});
+
+test('history is capped at 100 steps', function () {
+  var env = makeEnv();
+  var s = env.store;
+  for (var i = 0; i < 120; i++) s.setTitle('T' + i);
+  var n = 0;
+  while (s.undo()) n++;
+  assert.strictEqual(n, 100);
+  assert.strictEqual(s.title, 'T19');
+  var r = 0;
+  while (s.redo()) r++;
+  assert.strictEqual(r, 100);
+  assert.strictEqual(s.title, 'T119');
+});
+
+test('consecutive setPos on the same node within 1.5s coalesce into one step', function () {
+  var clock = makeClock();
+  var env = makeEnv({ Date: clock.Date });
+  var s = env.store;
+  s.setStatus('basics', 'unlocked');
+  for (var i = 1; i <= 10; i++) { clock.advance(100); s.setPos('basics', { x: i, y: i }); }
+  assert.deepStrictEqual(plain(s.get('basics').pos), { x: 10, y: 10 });
+  s.undo();
+  assert.strictEqual(s.get('basics').pos, null, 'one undo reverts the whole drag');
+  assert.strictEqual(s.get('basics').status, 'unlocked');
+  s.redo();
+  assert.deepStrictEqual(plain(s.get('basics').pos), { x: 10, y: 10 });
+  s.undo();
+  // pause > 1.5s splits steps
+  s.setPos('basics', { x: 1, y: 1 });
+  clock.advance(2000);
+  s.setPos('basics', { x: 2, y: 2 });
+  s.undo();
+  assert.deepStrictEqual(plain(s.get('basics').pos), { x: 1, y: 1 });
+  s.undo();
+  assert.strictEqual(s.get('basics').pos, null);
+  // different node splits steps
+  s.setPos('basics', { x: 1, y: 1 });
+  s.setPos('l1-rocketry', { x: 5, y: 5 });
+  s.undo();
+  assert.deepStrictEqual(plain(s.get('basics').pos), { x: 1, y: 1 });
+  assert.strictEqual(s.get('l1-rocketry').pos, null);
+  // an intervening mutation splits steps
+  s.setPos('basics', { x: 3, y: 3 });
+  s.setTitle('Between');
+  s.setPos('basics', { x: 4, y: 4 });
+  s.undo();
+  assert.deepStrictEqual(plain(s.get('basics').pos), { x: 3, y: 3 });
+  // clearAllPos (no id) never coalesces
+  s.clearAllPos();
+  s.undo();
+  assert.deepStrictEqual(plain(s.get('basics').pos), { x: 3, y: 3 });
+});
+
+test('undo/redo keep removedSeedIds consistent (remove, rename, library re-add)', function () {
+  var env = makeEnv();
+  var s = env.store;
+  s.remove('interstages');
+  assert.deepStrictEqual(plain(s.getRemovedSeedIds()), ['interstages']);
+  s.undo();
+  assert.ok(s.get('interstages'));
+  assert.deepStrictEqual(plain(s.getRemovedSeedIds()), []);
+  assert.deepStrictEqual(plain(s.get('two-stage').requires), ['l2-rocketry', 'interstages'], 'references restored');
+  assert.deepStrictEqual(plain(persisted(env).removedSeedIds), []);
+  s.redo();
+  assert.strictEqual(s.get('interstages'), undefined);
+  assert.deepStrictEqual(plain(s.getRemovedSeedIds()), ['interstages']);
+  s.undo();
+  // rename
+  s.update('l1-rocketry', { id: 'level-one' });
+  assert.ok(s.getRemovedSeedIds().indexOf('l1-rocketry') >= 0);
+  s.undo();
+  assert.ok(s.get('l1-rocketry'));
+  assert.strictEqual(s.get('level-one'), undefined);
+  assert.deepStrictEqual(plain(s.getRemovedSeedIds()), []);
+  assert.deepStrictEqual(plain(s.get('l2-rocketry').requires), ['l1-rocketry']);
+  // library add + remove, then undo both
+  s.addFromLibrary('hybrid-motors');
+  s.remove('hybrid-motors');
+  s.undo();
+  assert.ok(s.get('hybrid-motors'));
+  s.undo();
+  assert.strictEqual(s.get('hybrid-motors'), undefined);
+  assert.deepStrictEqual(plain(s.getRemovedSeedIds()), []);
+  // reload after undo: removed seed ids are never present nodes, and deleted nodes stay deleted
+  s.remove('weird');
+  var env2 = makeEnv({ storage: env.storage });
+  assert.strictEqual(env2.store.get('weird'), undefined);
+  assert.ok(env2.store.get('l1-rocketry'));
+  var present = new Set(env2.store.getAll().map(function (n) { return n.id; }));
+  env2.store.getRemovedSeedIds().forEach(function (id) { assert.ok(!present.has(id)); });
+  assert.strictEqual(env2.store.canUndo(), false, 'history not persisted across reloads');
+});
+
+test('import, reset and restore are undoable', function () {
+  var env = makeEnv();
+  var s = env.store;
+  s.setTitle('Mine');
+  s.remove('weird');
+  var mine = plain(s.getAll());
+  s.importData([{ title: 'Only' }]);
+  assert.deepStrictEqual(ids(s.getAll()), ['only']);
+  s.undo();
+  assert.deepStrictEqual(plain(s.getAll()), mine);
+  assert.strictEqual(s.title, 'Mine');
+  assert.deepStrictEqual(plain(s.getRemovedSeedIds()), ['weird']);
+  s.resetToSeed();
+  assert.strictEqual(s.getAll().length, SEED.length);
+  s.undo();
+  assert.deepStrictEqual(plain(s.getAll()), mine);
+  assert.deepStrictEqual(plain(s.getRemovedSeedIds()), ['weird']);
+});
+
+test('batch: one save, one step, one state:changed; nested-safe; returns value', function () {
+  var env = makeEnv();
+  var s = env.store;
+  var saves = 0;
+  var origSet = env.storage.setItem;
+  env.storage.setItem = function (k, v) { if (k === KEY) saves++; return origSet.call(this, k, v); };
+  var ev0 = env.events.length, h0 = env.hevents.length;
+  var ret = s.batch(function (st) {
+    st.setStatus('basics', 'unlocked');
+    var n = st.add({ title: 'Batched', requires: ['basics'] });
+    assert.strictEqual(st.get('batched').id, 'batched', 'reads inside batch see changes');
+    assert.strictEqual(st.stateOf('l1-rocketry'), 'available');
+    s.batch(function () { s.addLog(n.id, { title: 'inner' }); s.setPos(n.id, { x: 1, y: 2 }); });
+    return 42;
+  });
+  assert.strictEqual(ret, 42);
+  assert.strictEqual(saves, 1);
+  assert.strictEqual(env.events.length - ev0, 1);
+  var ev = env.events[env.events.length - 1];
+  assert.strictEqual(ev.reason, 'batch');
+  assert.deepStrictEqual(plain(ev.reasons).sort(), ['add', 'layout', 'log', 'status']);
+  assert.strictEqual(env.hevents.length - h0, 1);
+  assert.strictEqual(persisted(env).nodes.some(function (n) { return n.id === 'batched'; }), true);
+  s.undo();
+  assert.strictEqual(s.get('batched'), undefined);
+  assert.strictEqual(s.get('basics').status, 'none');
+  assert.strictEqual(s.canUndo(), false, 'whole batch was one step');
+  s.redo();
+  assert.strictEqual(s.get('batched').log.length, 1);
+  // empty batch emits nothing
+  var ev1 = env.events.length;
+  assert.strictEqual(s.batch(function () { return 'x'; }), 'x');
+  assert.strictEqual(env.events.length, ev1);
+  assert.throws(function () { s.batch(null); }, /needs a function/);
+  // undo is refused mid-batch
+  s.batch(function () { s.setTitle('Z'); assert.strictEqual(s.undo(), false); });
+  assert.strictEqual(s.title, 'Z');
+});
+
+test('batch rolls back on throw and rethrows; inner rollback keeps outer changes', function () {
+  var env = makeEnv();
+  var s = env.store;
+  s.setTitle('Before');
+  var snap = plain(s.getAll());
+  var saved = env.storage.getItem(KEY);
+  var ev0 = env.events.length, h0 = env.hevents.length;
+  assert.throws(function () {
+    s.batch(function () {
+      s.setStatus('basics', 'unlocked');
+      s.remove('interstages');
+      s.importData([{ title: 'Replace All' }]);
+      s.batch(function () { s.setTitle('Inner'); });
+      throw new Error('boom');
+    });
+  }, /boom/);
+  assert.deepStrictEqual(plain(s.getAll()), snap);
+  assert.strictEqual(s.title, 'Before');
+  assert.deepStrictEqual(plain(s.getRemovedSeedIds()), []);
+  assert.strictEqual(env.storage.getItem(KEY), saved, 'nothing saved');
+  assert.strictEqual(env.events.length, ev0, 'no state:changed');
+  assert.strictEqual(env.hevents.length, h0);
+  s.undo();
+  assert.strictEqual(s.title, 'Petro Space Program', 'undo skips the failed batch');
+  s.redo();
+  // validation error thrown by a store method inside a batch
+  assert.throws(function () { s.batch(function () { s.add({ title: 'Ok' }); s.update('basics', { requires: ['ghost'] }); }); }, /Unknown prerequisite/);
+  assert.strictEqual(s.get('ok'), undefined);
+  // inner failure caught by outer: only the inner part rolls back
+  s.batch(function () {
+    s.setTitle('Outer');
+    try { s.batch(function () { s.remove('basics'); throw new Error('inner'); }); } catch (e) { /* handled */ }
+    s.add({ title: 'After Inner' });
+  });
+  assert.strictEqual(s.title, 'Outer');
+  assert.ok(s.get('basics'));
+  assert.deepStrictEqual(plain(s.getRemovedSeedIds()), []);
+  assert.ok(s.get('after-inner'));
+  assert.strictEqual(env.events[env.events.length - 1].reason, 'batch');
+  s.undo();
+  assert.strictEqual(s.title, 'Before');
+  assert.strictEqual(s.get('after-inner'), undefined);
+  // store still works normally after failures
+  s.setTitle('Fine');
+  assert.strictEqual(persisted(env).title, 'Fine');
+});
+
+test('backups: throttled to one per 10 min, newest first, max 10', function () {
+  var clock = makeClock();
+  var env = makeEnv({ Date: clock.Date });
+  var s = env.store;
+  assert.deepStrictEqual(plain(s.listBackups()), [], 'fresh seed start makes no backup');
+  s.setTitle('One');                   // first change -> backup of pre-change state
+  var b = s.listBackups();
+  assert.strictEqual(b.length, 1);
+  assert.strictEqual(b[0].count, SEED.length);
+  assert.strictEqual(b[0].at, new Date(clock.t).toISOString());
+  assert.ok(/^bk/.test(b[0].id));
+  clock.advance(5 * MIN);
+  s.setTitle('Two');
+  assert.strictEqual(s.listBackups().length, 1, 'throttled');
+  clock.advance(6 * MIN);
+  s.add({ title: 'Extra' });
+  b = s.listBackups();
+  assert.strictEqual(b.length, 2);
+  assert.ok(b[0].at > b[1].at, 'newest first');
+  for (var i = 0; i < 15; i++) { clock.advance(11 * MIN); s.setTitle('Loop ' + i); }
+  b = s.listBackups();
+  assert.strictEqual(b.length, 10);
+  assert.strictEqual(JSON.parse(env.storage.getItem(BKEY)).length, 10);
+  // reload with stored data takes a startup backup when due
+  clock.advance(11 * MIN);
+  var env2 = makeEnv({ storage: env.storage, Date: clock.Date });
+  var b2 = env2.store.listBackups();
+  assert.strictEqual(b2.length, 10);
+  assert.strictEqual(b2[0].at, new Date(clock.t).toISOString());
+});
+
+test('backups: always taken before importData / resetToSeed / restoreBackup', function () {
+  var clock = makeClock();
+  var env = makeEnv({ Date: clock.Date });
+  var s = env.store;
+  s.setTitle('Precious');
+  s.remove('weird');
+  var n0 = s.listBackups().length;
+  s.importData([{ title: 'Only' }]);
+  var b = s.listBackups();
+  assert.strictEqual(b.length, n0 + 1, 'forced despite throttle');
+  var preImport = b[0];
+  assert.strictEqual(preImport.count, SEED.length - 1);
+  s.resetToSeed();
+  b = s.listBackups();
+  assert.strictEqual(b.length, n0 + 2);
+  assert.strictEqual(b[0].count, 1, 'pre-reset state was the imported tree');
+  // failed import does not take a backup
+  assert.throws(function () { s.importData('garbage'); });
+  assert.strictEqual(s.listBackups().length, n0 + 2);
+  // restore
+  var ev0 = env.events.length;
+  assert.strictEqual(s.restoreBackup(preImport.id), true);
+  var ev = env.events[env.events.length - 1];
+  assert.strictEqual(env.events.length, ev0 + 1);
+  assert.strictEqual(ev.reason, 'import');
+  assert.strictEqual(s.title, 'Precious');
+  assert.strictEqual(s.get('weird'), undefined);
+  assert.deepStrictEqual(plain(s.getRemovedSeedIds()), ['weird']);
+  assert.strictEqual(s.getAll().length, SEED.length - 1);
+  assert.strictEqual(persisted(env).title, 'Precious');
+  assert.strictEqual(s.listBackups().length, n0 + 3, 'pre-restore backup taken');
+  assert.strictEqual(s.listBackups()[0].count, SEED.length, 'it holds the reset tree');
+  // restore is undoable
+  s.undo();
+  assert.strictEqual(s.title, 'Petro Space Program');
+  assert.strictEqual(s.getAll().length, SEED.length);
+  assert.throws(function () { s.restoreBackup('nope'); }, /Backup not found/);
+});
+
+test('restoreBackup merges seed techs added since the backup and keeps removals', function () {
+  var storage = makeStorage();
+  var env = makeEnv({ storage: storage });
+  env.store.remove('weird');
+  env.store.importData([{ title: 'Temp' }]);    // forced backup of the 7-node tree
+  var id = env.store.listBackups()[0].id;
+  var seed2 = SEED.concat([{ id: 'new-seed', title: 'New Seed', requires: ['basics'] }]);
+  var env2 = makeEnv({ storage: storage, seed: seed2 });
+  env2.store.restoreBackup(id);
+  assert.ok(env2.store.get('new-seed'));
+  assert.strictEqual(env2.store.get('weird'), undefined);
+  assert.deepStrictEqual(plain(env2.store.getRemovedSeedIds()), ['weird']);
+});
+
+test('backups: identical state is not duplicated; corrupt backup key is tolerated', function () {
+  var clock = makeClock();
+  var env = makeEnv({ Date: clock.Date });
+  var s = env.store;
+  s.importData(s.exportData());   // forced backup of seed state
+  s.importData(s.exportData());   // same state again -> deduped
+  assert.strictEqual(s.listBackups().length, 1);
+  env.storage.setItem(BKEY, '{broken');
+  assert.deepStrictEqual(plain(s.listBackups()), []);
+  s.resetToSeed();
+  assert.strictEqual(s.listBackups().length, 1, 'rewritten after corruption');
+  env.storage.setItem(BKEY, JSON.stringify([{ id: 1 }, null, { id: 'ok', at: new Date(clock.t).toISOString(), count: 0, data: { nodes: [] } }]));
+  assert.deepStrictEqual(plain(s.listBackups()), [{ id: 'ok', at: new Date(clock.t).toISOString(), count: 0 }]);
+});
+
+test('backups: quota errors drop oldest backups; main save is protected', function () {
+  var clock = makeClock();
+  var storage = makeStorage();
+  var limit = Infinity;
+  storage.setItem = function (k, v) {
+    v = String(v);
+    var total = 0;
+    Object.keys(storage.data).forEach(function (key) { if (key !== k) total += storage.data[key].length; });
+    if (total + v.length > limit) { var e = new Error('QuotaExceededError'); e.name = 'QuotaExceededError'; throw e; }
+    storage.data[k] = v;
+  };
+  var env = makeEnv({ storage: storage, Date: clock.Date });
+  var s = env.store;
+  for (var i = 0; i < 6; i++) { clock.advance(11 * MIN); s.setTitle('T' + i); }
+  assert.strictEqual(s.listBackups().length, 6);
+  var oneBackup = JSON.stringify(JSON.parse(storage.data[BKEY])[0]).length;
+  // allow room for main state + ~3 backups
+  limit = storage.data[KEY].length + 200 + oneBackup * 3.5;
+  clock.advance(11 * MIN);
+  var origWarn = console.warn; console.warn = function () {};
+  try {
+    s.setTitle('Squeezed');
+    var b = s.listBackups();
+    assert.ok(b.length >= 1 && b.length <= 4, 'oldest dropped, got ' + b.length);
+    assert.strictEqual(persisted(env).title, 'Squeezed', 'main state saved');
+    // when main data alone grows past what fits alongside backups, backups give way
+    limit = storage.data[KEY].length + 600;
+    s.add({ title: 'Big', description: 'x'.repeat(400) });
+    assert.ok(persisted(env).nodes.some(function (n) { return n.id === 'big'; }), 'main save succeeded by dropping backups');
+  } finally { console.warn = origWarn; }
+});
+
+test('history and backups work without localStorage', function () {
+  var env = makeEnv({ noStorage: true });
+  var s = env.store;
+  s.setTitle('X');
+  assert.strictEqual(s.undo(), true);
+  assert.strictEqual(s.title, 'Petro Space Program');
+  assert.deepStrictEqual(plain(s.listBackups()), []);
+  s.resetToSeed();
+  s.batch(function () { s.setTitle('Y'); });
+  assert.strictEqual(s.title, 'Y');
+});
+
+test('clearHistory empties both stacks', function () {
+  var env = makeEnv();
+  var s = env.store;
+  s.setTitle('A'); s.setTitle('B'); s.undo();
+  s.clearHistory();
+  assert.strictEqual(s.canUndo(), false);
+  assert.strictEqual(s.canRedo(), false);
+  assert.deepStrictEqual(plain(env.hevents[env.hevents.length - 1]), { canUndo: false, canRedo: false });
 });
 
 console.log('\n' + results.pass + ' passed, ' + results.fail + ' failed');

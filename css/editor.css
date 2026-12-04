@@ -514,6 +514,77 @@ body.e-modal-open { overflow: hidden; }
   white-space: nowrap;
 }
 
+/* ---------- round 2: prerequisite picker state + tier ---------- */
+.e-sdot {
+  flex: 0 0 9px;
+  width: 9px; height: 9px;
+  border-radius: 50%;
+  background: var(--state-locked);
+}
+.e-sdot[data-state="unlocked"] { box-shadow: 0 0 6px var(--state-unlocked); }
+.e-sdot[data-state="in-progress"] { box-shadow: 0 0 6px var(--state-progress); }
+.e-sdot[data-state="available"] { box-shadow: 0 0 0 2px rgba(230, 236, 255, .22); }
+.e-option[data-state="locked"] .e-opt-title { color: var(--text-dim); }
+.e-option .e-opt-cat { color: color-mix(in srgb, var(--e-c, var(--text-dim)) 70%, var(--text-dim)); }
+.e-opt-tier {
+  flex: 0 0 auto;
+  min-width: 26px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--bg-2);
+  font-family: var(--mono);
+  font-size: 10px;
+  text-align: center;
+  color: var(--text-dim);
+}
+
+/* ---------- round 2: quick-start templates ---------- */
+.e-tpl-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+  background: rgba(12, 19, 36, .55);
+}
+.e-tpl-label {
+  margin-right: 4px;
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: .12em;
+  color: var(--text-dim);
+}
+.e-tpl {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: color .15s, border-color .15s, background .15s;
+}
+.e-tpl:hover { color: var(--text); border-color: var(--e-c, var(--accent)); }
+.e-tpl:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.e-tpl.e-on {
+  color: var(--text);
+  border-color: var(--e-c, var(--accent));
+  background: color-mix(in srgb, var(--e-c, var(--accent)) 18%, var(--panel-2));
+  box-shadow: 0 0 10px color-mix(in srgb, var(--e-c, var(--accent)) 30%, transparent);
+}
+.e-tpl-icon { font-size: 14px; line-height: 1; }
+
+.e-dup-btn { white-space: nowrap; }
+
 /* ---------- responsive ---------- */
 @media (max-width: 720px) {
   .e-backdrop { padding: 0; align-items: flex-end; }

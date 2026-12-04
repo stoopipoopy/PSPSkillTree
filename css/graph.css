@@ -173,6 +173,73 @@
 .g-hovering .g-hl-anc .g-inner { opacity: 1; }
 .g-hl-child .g-card { stroke-dasharray: 4 3; }
 
+/* ---------------- very far (whole tree on a phone): drop unreadable text, keep the shapes ---------------- */
+.g-vfar .g-title, .g-vfar .g-sub, .g-vfar .g-icon, .g-vfar .g-badge, .g-vfar .g-combo text,
+.g-vfar .g-port, .g-vfar .g-tier-count { display: none; }
+.g-vfar .g-card { stroke-width: 3; }
+/* perf: glow filters are expensive to re-rasterise; skip them while zooming, when very far out,
+   and on dimmed/hidden nodes where they are barely visible anyway (CSS filter overrides the attribute) */
+#graph.g-zooming .g-card, #graph.g-zooming .g-sel-ring,
+#graph.g-vfar .g-card,
+#graph.g-hovering .g-node:not(.g-hl) .g-card,
+#graph.g-focusmode .g-fo-out .g-card,
+#graph.g-filtering .g-dim .g-card { filter: none; }
+.g-vfar .g-tier-label { font-size: 46px; }
+.g-vfar .g-edge-line { stroke-width: 3; }
+.g-vfar .g-edge-flow { animation: none; }
+
+/* ---------------- focus mode: only the selected tech's ancestor + descendant chain ---------------- */
+#graph.g-focusmode .g-node.g-fo-out { opacity: .045; pointer-events: none; }
+#graph.g-focusmode .g-edge.g-fo-out { opacity: .03; }
+#graph.g-focusmode .g-edge:not(.g-fo-out) { opacity: 1; }
+#graph.g-focusmode .g-edge:not(.g-fo-out):not(.g-e-src-on):not(.g-e-sel) .g-edge-line { stroke: #6f86c4; stroke-opacity: .85; stroke-width: 2.4; }
+#graph.g-focusmode .g-node:not(.g-fo-out) .g-inner { opacity: 1; }
+#graph.g-focusmode .g-fo-root .g-sel-ring { opacity: 1; }
+#graph.g-focusmode .g-tier-band { opacity: .5; }
+.g-focus-chip {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: calc(100% - 24px);
+  padding: 5px 6px 5px 14px;
+  border: 1px solid rgba(56, 189, 248, .45);
+  border-radius: 999px;
+  background: rgba(12, 19, 36, .9);
+  box-shadow: var(--shadow), 0 0 0 3px rgba(56, 189, 248, .08);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  color: var(--text);
+  font: 500 12.5px/1.2 var(--font);
+  animation: g-chip-in .22s ease-out;
+}
+.g-focus-chip[hidden] { display: none; }
+.g-focus-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.g-focus-exit {
+  flex: 0 0 auto;
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--panel-2);
+  color: var(--text-dim);
+  font: 600 11px/1.2 var(--mono);
+  cursor: pointer;
+}
+.g-focus-exit:hover { color: var(--text); border-color: var(--accent); }
+.g-focus-exit:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+@keyframes g-chip-in { from { opacity: 0; transform: translate(-50%, -6px); } to { opacity: 1; transform: translate(-50%, 0); } }
+@media (min-width: 720px) {
+  #workspace:has(#panel.open) .g-focus-chip { left: calc((100% - 400px) / 2); max-width: calc(100% - 424px); }
+}
+
+/* touch long-press: the card lifts before it can be dragged */
+.g-lifted .g-card { stroke: var(--accent); stroke-width: 2.4; }
+.g-lifted .g-sel-ring { opacity: .8; }
+
 /* ---------------- minimap ---------------- */
 #minimap {
   position: absolute;
@@ -234,6 +301,9 @@
 .g-mm-btn:hover { background: var(--panel-2); color: var(--text); }
 .g-mm-btn:focus-visible { outline: 1px solid var(--accent); outline-offset: 0; }
 .g-mm-pct { min-width: 38px; font-size: 10px; font-weight: 500; }
+.g-mm-btn.g-mm-on { background: rgba(56, 189, 248, .18); color: var(--accent); }
+/* keep the focus-mode toggle visible while it is on */
+#minimap .g-mm-zoom:has(.g-mm-on) { opacity: 1; }
 
 @media (max-width: 720px) {
   #minimap { width: 140px; height: 92px; right: 8px; bottom: 8px; }

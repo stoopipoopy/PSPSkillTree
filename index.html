@@ -13,6 +13,8 @@
   <link rel="stylesheet" href="css/graph.css">
   <link rel="stylesheet" href="css/panel.css">
   <link rel="stylesheet" href="css/editor.css">
+  <link rel="stylesheet" href="css/timeline.css">
+  <link rel="stylesheet" href="css/portfolio.css">
 </head>
 <body>
   <header id="topbar">
@@ -31,8 +33,11 @@
     </div>
 
     <div id="stats" class="app-stats" aria-live="polite"></div>
+    <span id="file-status"></span>
 
     <nav class="app-actions">
+      <button id="btn-undo" class="btn btn-ghost" title="Undo (Ctrl+Z)" disabled>↶</button>
+      <button id="btn-redo" class="btn btn-ghost" title="Redo (Ctrl+Shift+Z)" disabled>↷</button>
       <button id="btn-new" class="btn btn-primary" title="Add a custom tech (N)">＋ New Tech</button>
       <button id="btn-library" class="btn" title="Browse suggested techs">Library</button>
       <button id="btn-fit" class="btn btn-ghost" title="Fit tree to view (F)">Fit</button>
@@ -75,6 +80,9 @@
   <script src="js/graph.js"></script>
   <script src="js/panel.js"></script>
   <script src="js/editor.js"></script>
+  <script src="js/files.js"></script>
+  <script src="js/timeline.js"></script>
+  <script src="js/portfolio.js"></script>
   <script src="js/app.js"></script>
 </body>
 </html>

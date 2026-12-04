@@ -1,0 +1,4 @@
+/* Petro Space Program — portfolio (.pf-).
+ * The portfolio export has no in-app UI: it is triggered from the app's More menu
+ * ('portfolio:export') and all of its styling is inlined in the generated HTML file
+ * (see js/portfolio.js). This stylesheet is intentionally minimal. */

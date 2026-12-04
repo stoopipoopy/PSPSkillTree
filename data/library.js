@@ -102,7 +102,7 @@
       title: 'LOX / Ethanol Engine',
       category: 'propulsion',
       icon: '🍶',
-      description: 'The V-2 and XCOR heritage propellant pair: diluted ethanol gives a cool, forgiving flame and a good regen coolant while LOX lifts Isp well above nitrous engines. A classic first cryogenic engine.',
+      description: 'The V-2 and Bell X-1 (XLR11) heritage propellant pair: water-diluted ethanol (~75%) gives a cool, forgiving flame and a good regen coolant while LOX lifts Isp well above nitrous engines. A classic first cryogenic engine.',
       requires: ['cryogenic-lox-handling', 'regenerative-cooling'],
       tags: ['lox', 'ethanol', 'cryogenic']
     },
@@ -111,7 +111,7 @@
       title: 'LOX / Methane Engine',
       category: 'propulsion',
       icon: '🟦',
-      description: 'A dual-cryogenic bipropellant engine burning liquid methane — clean-burning, coking-free and suited to reuse. Requires managing two cryogens and their chilldown sequencing.',
+      description: 'A dual-cryogenic bipropellant engine burning liquid methane — clean-burning, low-coking and suited to reuse. Requires managing two cryogens and their chilldown sequencing.',
       requires: ['lox-ethanol-engine', 'liquid-hot-fire'],
       tags: ['methalox', 'cryogenic', 'liquid']
     },
@@ -204,7 +204,7 @@
       category: 'structures',
       icon: '🗼',
       description: 'A tall rail or tower-guided launcher sized for rail-exit velocity, wind loading, blast deflection and tip-over loads, plus erection and leveling hardware. Essential for heavy, slow-starting liquid and hybrid vehicles.',
-      requires: ['launch-ops-safety', 'fea-analysis', 'manual-machining'],
+      requires: ['rail-buttons-launch-rails', 'fea-analysis', 'manual-machining'],
       tags: ['launch-rail', 'tower', 'infrastructure']
     },
 
@@ -234,7 +234,7 @@
       title: 'SRAD GPS Receiver Integration',
       category: 'avionics',
       icon: '🛰️',
-      description: 'Integrate a bare GNSS module with a custom RF front end, patch antenna and COCOM-unlocked firmware for high-altitude, high-velocity fixes. Includes antenna placement and ground-plane design.',
+      description: 'Integrate a bare GNSS module with a custom RF front end, patch antenna and firmware free of COCOM limits (many receivers drop fix above ~18 km or ~515 m/s) for high-altitude, high-velocity fixes. Includes antenna placement, ground-plane design and keeping carbon fiber out of the antenna\'s view.',
       requires: ['gps-tracking', 'electronics-pcb-design', 'rf-fundamentals'],
       tags: ['gnss', 'rf', 'srad']
     },
@@ -337,7 +337,7 @@
       title: 'CO2 Ejection Systems',
       category: 'recovery',
       icon: '🧴',
-      description: 'Puncture-actuated CO2 cartridges pressurize the recovery bay where black powder becomes unreliable in thin air. Standard practice for flights above roughly 30,000 ft.',
+      description: 'Puncture-actuated CO2 cartridges (e.g. Tinder Rocketry Peregrine/Raptor systems, fired by a small e-match charge) pressurize the recovery bay where black powder burns poorly in thin, cold air. Common practice above roughly 25,000–30,000 ft; cartridges must be ground-tested and kept warm enough to vent fully.',
       requires: ['ejection-charges', 'dual-deploy-recovery'],
       tags: ['co2', 'ejection', 'high-altitude']
     },
@@ -366,7 +366,7 @@
       title: 'TIG Welding Aluminum Tanks',
       category: 'manufacturing',
       icon: '🔦',
-      description: 'AC TIG weld 6061 domes and barrels into propellant tanks with qualified procedures, then heat-treat and X-ray or dye-penetrant inspect. Unlocks larger custom tanks than COTS cylinders.',
+      description: 'AC TIG weld 6061 domes and barrels into propellant tanks with qualified procedures, then X-ray or dye-penetrant inspect. Welding anneals the heat-affected zone (6061-T6 drops to roughly O/T4 strength), so either re-heat-treat or design to welded allowables; unlocks larger custom tanks than COTS cylinders.',
       requires: ['pressure-vessel-design', 'manual-machining', 'hydrostatic-proof-testing'],
       tags: ['welding', 'tanks', 'aluminum']
     },
@@ -433,7 +433,7 @@
       title: 'High-Altitude Balloon Flight',
       category: 'vehicles',
       icon: '🎈',
-      description: 'A latex weather balloon carrying a tracked payload to 30+ km, with FAA Part 101 compliance and burst-and-descend recovery. Great near-space test bed for avionics in cold and vacuum.',
+      description: 'A latex weather balloon carrying a tracked payload to 30+ km, flown within FAA Part 101 Subpart D unmanned-free-balloon limits (light payloads under ~6 lb total are exempt from most rules) and recovered by parachute after burst. Great near-space test bed for avionics in cold and near-vacuum.',
       requires: ['gps-tracking', 'telemetry-radio'],
       tags: ['hab', 'near-space', 'balloon']
     },
@@ -469,9 +469,45 @@
       title: 'Hybrid Rocket Flight',
       category: 'vehicles',
       icon: '🌠',
-      description: 'Fly a vehicle powered by your own N2O hybrid motor, with a remote fill system and validated thrust model. A practical and comparatively safe path to SRAD propulsion flights.',
+      description: 'Fly a vehicle powered by your own N2O hybrid motor (a Tripoli EX motor, so L2+), with a remote fill/vent system and a static-fire-validated thrust model. A practical and comparatively safe path to SRAD propulsion flights.',
       requires: ['hybrid-motors', 'ground-support-equipment', 'l2-rocketry'],
       tags: ['hybrid', 'flight', 'milestone']
+    },
+    {
+      id: 'minimum-diameter-rocket',
+      title: 'Minimum-Diameter Rocket',
+      category: 'vehicles',
+      icon: '🪡',
+      description: 'An airframe whose inside diameter is the motor itself — no centering rings — for maximum speed and altitude per N·s. Demands surface-mounted tip-to-tip composite fins, a robust forward/aft motor retention scheme and serious flutter and heating margins.',
+      requires: ['composite-airframes', 'motor-retention', 'supersonic-flight'],
+      tags: ['min-diameter', 'altitude', 'performance']
+    },
+    {
+      id: 'motor-clustering-airstarts',
+      title: 'Motor Clustering & Air-Starts',
+      category: 'propulsion',
+      icon: '🎆',
+      description: 'Igniting several motors together on the pad (high-current igniters, ganged relays, a ground-lit core) or air-starting outboard motors in flight from a flight computer with tilt lockouts. A failed light means asymmetric thrust, so plan for it in simulation and only air-start after a confirmed-good core burn.',
+      requires: ['igniters', 'motor-retention', 'pyro-channels', 'l2-rocketry'],
+      tags: ['cluster', 'airstart', 'ignition']
+    },
+    {
+      id: 'amateur-radio-license',
+      title: 'Amateur Radio License',
+      category: 'avionics',
+      icon: '🎙️',
+      description: 'Pass the FCC Technician exam (35 questions) to legally transmit on the 70 cm and 33 cm amateur bands at higher power, as many GPS trackers and telemetry radios require. You must identify with your call sign, and amateur rules prohibit encrypted traffic.',
+      requires: ['rf-fundamentals'],
+      tags: ['ham-radio', 'fcc', 'technician']
+    },
+    {
+      id: 'class-3-flight-authorization',
+      title: 'Class 3 Flight Authorization',
+      category: 'testing',
+      icon: '📑',
+      description: 'FAA Part 101 Class 3 (advanced high-power, above 40,960 N·s total impulse) flights need a detailed waiver application: dispersion and maximum-range analysis, stability, system descriptions and a flight safety plan, typically coordinated with the FAA Office of Commercial Space Transportation. Beyond 200,000 lbf·s or 150 km a launch is no longer "amateur" and needs a Part 450 license.',
+      requires: ['faa-waivers-airspace', 'monte-carlo-dispersion', 'l3-rocketry'],
+      tags: ['faa', 'class-3', 'range-safety']
     }
   ];
 })(window.PSP);

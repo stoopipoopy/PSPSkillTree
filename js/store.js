@@ -16,6 +16,11 @@
   var MAX_TAG = 40;
   var MAX_LOG_TITLE = 200;
   var MAX_LOG_BODY = 50000;
+  var BACKUP_KEY = 'psp.techtree.backups';
+  var MAX_BACKUPS = 10;
+  var BACKUP_INTERVAL = 10 * 60 * 1000;
+  var MAX_HISTORY = 100;
+  var COALESCE_MS = 1500;
 
   var util = PSP.util;
 
@@ -24,6 +29,8 @@
   var index = new Map();     // id -> Node (internal objects)
   var depthCache = new Map();
   var saveWarned = false;
+  var hist = { undo: [], redo: [], current: null, lastLayout: null };
+  var batchDepth = 0, batchDirty = 0, batchReasons = [];
 
   /* ---------------- small helpers ---------------- */
   function str(v) {
@@ -311,11 +318,21 @@
   function save() {
     var ls = storage();
     if (!ls) return false;
+    var json = JSON.stringify(state);
     try {
-      ls.setItem(KEY, JSON.stringify(state));
+      ls.setItem(KEY, json);
       saveWarned = false;
       return true;
     } catch (e) {
+      // Storage full? The rolling backups are expendable: drop them (oldest first) to make room for the real data.
+      var list = readBackups();
+      while (list.length) {
+        list.shift();
+        try {
+          if (list.length) ls.setItem(BACKUP_KEY, JSON.stringify(list)); else ls.removeItem(BACKUP_KEY);
+        } catch (err) { continue; }
+        try { ls.setItem(KEY, json); saveWarned = false; return true; } catch (err) { /* keep trimming */ }
+      }
       console.warn('[PSP.store] Could not save to localStorage:', e);
       if (!saveWarned && typeof document !== 'undefined' && util.toast) {
         saveWarned = true;
@@ -326,13 +343,220 @@
     }
   }
 
-  function commit(reason, extra) {
+  /* ---------------- history (undo / redo) ---------------- */
+  // Snapshots are JSON strings of the undo-relevant state (title, nodes, removedSeedIds) — removedSeedIds
+  // travel with the nodes, so undo/redo can never leave them inconsistent.
+  function snapshot() {
+    return JSON.stringify({ title: state.title, nodes: state.nodes, removedSeedIds: state.removedSeedIds });
+  }
+
+  /** Replaces state with a snapshot (string or parsed object), re-sanitizing defensively. */
+  function applySnapshot(snap, keepUpdatedAt) {
+    var d = typeof snap === 'string' ? JSON.parse(snap) : snap;
+    var nodes = sanitizeNodeList(d.nodes).nodes;
+    finalizeGraph(nodes);
+    var present = new Set(nodes.map(function (n) { return n.id; }));
+    var removed = normalizeIdList(d.removedSeedIds).filter(function (id) { return !present.has(id); });
+    var prevUpdated = state ? state.updatedAt : null;
+    state = freshState(nodes, d.title, removed);
+    if (keepUpdatedAt && prevUpdated) state.updatedAt = prevUpdated;
     rebuildIndex();
-    state.updatedAt = new Date().toISOString();
-    save();
+  }
+
+  function emitHistory() {
+    if (PSP.bus) PSP.bus.emit('history:changed', { canUndo: hist.undo.length > 0, canRedo: hist.redo.length > 0 });
+  }
+
+  function resetHistory() {
+    hist.undo = [];
+    hist.redo = [];
+    hist.lastLayout = null;
+    hist.current = state ? snapshot() : null;
+  }
+
+  /** Records the transition hist.current -> state. Returns the previous snapshot if a real change happened. */
+  function recordHistory(reason, extra) {
+    var snap = snapshot();
+    var prev = hist.current;
+    hist.current = snap;
+    if (prev == null || snap === prev) return null;   // no-op mutation: no empty undo steps
+    var t = Date.now();
+    var id = extra && extra.id;
+    var coalesce = reason === 'layout' && !!id && !!hist.lastLayout && hist.lastLayout.id === id &&
+      t - hist.lastLayout.time >= 0 && t - hist.lastLayout.time <= COALESCE_MS && hist.undo.length > 0;
+    if (!coalesce) {
+      hist.undo.push(prev);
+      if (hist.undo.length > MAX_HISTORY) hist.undo.splice(0, hist.undo.length - MAX_HISTORY);
+    }
+    hist.redo = [];
+    hist.lastLayout = reason === 'layout' && id ? { id: id, time: t } : null;
+    return prev;
+  }
+
+  function emitChange(reason, extra) {
     var payload = { reason: reason };
     if (extra) Object.keys(extra).forEach(function (k) { payload[k] = extra[k]; });
     if (PSP.bus) PSP.bus.emit('state:changed', payload);
+    emitHistory();
+  }
+
+  function finishCommit(reason, extra) {
+    state.updatedAt = new Date().toISOString();
+    var prev = recordHistory(reason, extra);
+    save();
+    if (prev) takeBackup(prev, false);   // periodic rolling backup of the pre-change state (throttled)
+    emitChange(reason, extra);
+  }
+
+  function commit(reason, extra) {
+    rebuildIndex();
+    if (batchDepth > 0) {           // deferred: batch() saves / records / emits once at the end
+      batchDirty++;
+      if (batchReasons.indexOf(reason) < 0) batchReasons.push(reason);
+      return;
+    }
+    finishCommit(reason, extra);
+  }
+
+  function undo() {
+    ensure();
+    if (batchDepth > 0 || !hist.undo.length) return false;
+    hist.redo.push(hist.current);
+    hist.current = hist.undo.pop();
+    return finishRestore('undo');
+  }
+
+  function redo() {
+    ensure();
+    if (batchDepth > 0 || !hist.redo.length) return false;
+    hist.undo.push(hist.current);
+    if (hist.undo.length > MAX_HISTORY) hist.undo.splice(0, hist.undo.length - MAX_HISTORY);
+    hist.current = hist.redo.pop();
+    return finishRestore('redo');
+  }
+
+  function finishRestore(reason) {
+    applySnapshot(hist.current);
+    hist.current = snapshot();
+    hist.lastLayout = null;
+    save();
+    emitChange(reason, {});
+    return true;
+  }
+
+  function canUndo() { return hist.undo.length > 0; }
+  function canRedo() { return hist.redo.length > 0; }
+
+  function clearHistory() {
+    ensure();
+    resetHistory();
+    emitHistory();
+  }
+
+  /**
+   * Runs fn(store) with deferred commits: ONE save, ONE history step, ONE state:changed {reason:'batch', reasons}.
+   * Nested batches merge into the outermost. If fn throws, state rolls back to this batch's start and the error is rethrown.
+   * fn must be synchronous. Returns fn's return value.
+   */
+  function batch(fn) {
+    ensure();
+    if (typeof fn !== 'function') throw new TypeError('store.batch(fn) needs a function');
+    var outer = batchDepth === 0;
+    if (outer) { batchDirty = 0; batchReasons = []; }
+    var pre = snapshot();
+    var dirtyBefore = batchDirty;
+    var reasonsBefore = batchReasons.slice();
+    var result;
+    batchDepth++;
+    try {
+      result = fn(api);
+    } catch (e) {
+      batchDepth--;
+      applySnapshot(pre, true);
+      batchDirty = outer ? 0 : dirtyBefore;
+      batchReasons = outer ? [] : reasonsBefore;
+      throw e;
+    }
+    batchDepth--;
+    if (outer && batchDirty > 0) {
+      var reasons = batchReasons.slice();
+      batchDirty = 0;
+      batchReasons = [];
+      finishCommit('batch', { reasons: reasons });
+    }
+    return result;
+  }
+
+  /* ---------------- rolling backups ---------------- */
+  function readBackups() {
+    var ls = storage();
+    if (!ls) return [];
+    var list = null;
+    try { list = JSON.parse(ls.getItem(BACKUP_KEY) || '[]'); } catch (e) { list = null; }
+    if (!Array.isArray(list)) return [];
+    return list.filter(function (b) {
+      return isPlainObject(b) && typeof b.id === 'string' && typeof b.at === 'string' &&
+        isPlainObject(b.data) && Array.isArray(b.data.nodes);
+    });
+  }
+
+  /** Writes the list (oldest first), dropping the oldest entries until it fits. */
+  function writeBackups(list) {
+    var ls = storage();
+    if (!ls) return false;
+    while (list.length) {
+      try { ls.setItem(BACKUP_KEY, JSON.stringify(list)); return true; }
+      catch (e) { list.shift(); }
+    }
+    try { ls.removeItem(BACKUP_KEY); } catch (e) { /* ignore */ }
+    return false;
+  }
+
+  /** Stores snap (snapshot string) as a backup. Unforced backups are throttled to one per BACKUP_INTERVAL. */
+  function takeBackup(snap, force) {
+    if (!storage() || !snap) return null;
+    try {
+      var list = readBackups();
+      var last = list[list.length - 1];
+      var t = Date.now();
+      if (last) {
+        var age = t - Date.parse(last.at);
+        if (!force && age >= 0 && age < BACKUP_INTERVAL) return null;
+        if (JSON.stringify(last.data) === snap) return null;   // identical to newest backup
+      }
+      var data = JSON.parse(snap);
+      var rec = { id: util.uid('bk'), at: new Date(t).toISOString(), count: data.nodes.length, data: data };
+      list.push(rec);
+      if (list.length > MAX_BACKUPS) list.splice(0, list.length - MAX_BACKUPS);
+      return writeBackups(list) && list.indexOf(rec) >= 0 ? rec.id : null;
+    } catch (e) {
+      console.warn('[PSP.store] Backup failed:', e);
+      return null;
+    }
+  }
+
+  /** Newest first. */
+  function listBackups() {
+    return readBackups().map(function (b) {
+      return { id: b.id, at: b.at, count: typeof b.count === 'number' ? b.count : b.data.nodes.length };
+    }).reverse();
+  }
+
+  function restoreBackup(id) {
+    ensure();
+    var rec = readBackups().filter(function (b) { return b.id === id; })[0];
+    if (!rec) throw new Error('Backup not found.');
+    takeBackup(snapshot(), true);
+    var d = rec.data;
+    var nodes = sanitizeNodeList(d.nodes).nodes;
+    var removed = normalizeIdList(d.removedSeedIds);
+    appendMissingSeeds(nodes, removed);       // seed techs added by app updates since the backup
+    finalizeGraph(nodes);
+    var present = new Set(nodes.map(function (n) { return n.id; }));
+    removed = removed.filter(function (x) { return !present.has(x); });
+    state = freshState(nodes, d.title, removed);
+    commit('import', { source: 'backup', backupId: id });
+    return true;
   }
 
   function ensure() { if (!state) init(); }
@@ -368,6 +592,10 @@
     if (data && data.updatedAt && typeof data.updatedAt === 'string') state.updatedAt = data.updatedAt;
     rebuildIndex();
     save();
+    batchDepth = 0; batchDirty = 0; batchReasons = [];
+    resetHistory();
+    if (data) takeBackup(hist.current, false);   // startup restore point (throttled)
+    emitHistory();
     return api;
   }
 
@@ -691,14 +919,17 @@
     var droppedEdges = finalizeGraph(nodes);
     var presentIds = new Set(nodes.map(function (n) { return n.id; }));
     removed = removed.filter(function (id) { return !presentIds.has(id); });
+    takeBackup(snapshot(), true);
     state = freshState(nodes, title, removed);
     commit('import', { mode: mode });
     return { added: added, updated: updated, droppedEdges: droppedEdges, skipped: res.skipped };
   }
 
   function resetToSeed() {
+    ensure();
     var nodes = seedNodes();
     finalizeGraph(nodes);
+    takeBackup(snapshot(), true);
     state = freshState(nodes, DEFAULT_TITLE, []);
     commit('reset', {});
   }
@@ -775,7 +1006,16 @@
     getTitle: getTitle,
     setTitle: setTitle,
     addFromLibrary: addFromLibrary,
-    getRemovedSeedIds: getRemovedSeedIds
+    getRemovedSeedIds: getRemovedSeedIds,
+    undo: undo,
+    redo: redo,
+    canUndo: canUndo,
+    canRedo: canRedo,
+    clearHistory: clearHistory,
+    batch: batch,
+    listBackups: listBackups,
+    restoreBackup: restoreBackup,
+    BACKUP_KEY: BACKUP_KEY
   };
   Object.defineProperty(api, 'title', {
     enumerable: true,

@@ -190,3 +190,66 @@ z-index scale: graph 1, legend/minimap 5, panel 20, topbar 30, menus 40, modal 5
 Panel width: 400px desktop, full width under 720px. Topbar height: 56px (`--topbar-h`).
 Class-name prefixes to avoid collisions: graph `.g-…`, panel `.p-…`, editor `.e-…`, app/base `.app-…`/generic
 (`.btn`, `.btn-primary`, `.btn-danger`, `.btn-ghost`, `.chip`, `.input`, `.menu`, `.toast` are generic and defined in base.css — components may use them).
+
+---
+
+# Round 2 additions (binding)
+
+The app is a **local desktop application** (opened via `Launch Petro Space Program.cmd` in Edge/Chrome `--app` mode,
+or the portable `dist/PetroSpaceProgram.html`). It is NOT hosted on the web. Everything must keep working on file://.
+
+New script load order (index.html): core, seed, library, store, graph, panel, editor, **files, timeline, portfolio**, app.
+New stylesheets: `css/timeline.css`, `css/portfolio.css` (portfolio.css styles only the in-app export dialog, if any).
+New DOM slot: `span#file-status` inside `#topbar` (owned by files.js) just after `#stats`.
+
+## New / extended APIs
+
+### store.js (extended)
+```
+undo() -> boolean; redo() -> boolean; canUndo() -> boolean; canRedo() -> boolean
+   // history of full-state snapshots, cap 100; 'layout' (setPos) changes are coalesced (one step per drag);
+   // emits state:changed {reason:'undo'|'redo'}; also emits 'history:changed' {canUndo, canRedo}
+batch(fn)  // run several mutations with ONE save, ONE history step and ONE state:changed {reason:'batch'}
+listBackups() -> [{id, at: ISO datetime, count}]   // rolling automatic snapshots, max 10, taken at most every 10 min & before import/reset
+restoreBackup(id)            // emits state:changed {reason:'import'}
+getRemovedSeedIds()  (exists)
+```
+### files.js — `PSP.files` (NEW)
+Save/open the tree to a real file on disk (`*.psp.json`) using the File System Access API
+(`showSaveFilePicker`/`showOpenFilePicker`, available in Edge/Chrome app mode) with graceful fallback to
+download / `<input type=file>`. Remembers the linked file handle in IndexedDB so autosave keeps writing to it
+after relaunch (re-request permission on first write after relaunch via a user gesture prompt/toast button).
+```
+init(); open(); save(); saveAs(); isLinked() -> boolean; linkedName() -> string|null; setAutosave(bool); getAutosave()
+```
+Bus: listens `file:open`, `file:save`, `file:saveAs`; emits `file:status` {linked, name, dirty, autosave, lastSaved}.
+Renders a compact status pill into `#file-status` (e.g. "💾 my-tree.psp.json · saved 2m ago" / "unsaved").
+
+### timeline.js — `PSP.timeline` (NEW)
+`init(); open(); close()`. Bus: `timeline:open`. A large modal (rendered in `#modal-root`, own `.t-` classes) with:
+chronological feed of ALL log entries + unlock events across techs (grouped by month), search/category filter,
+click an item → close + `node:focus`; a small SVG chart of cumulative unlocks over time; counts summary.
+
+### portfolio.js — `PSP.portfolio` (NEW)
+`init(); exportHTML() -> string; download()`. Bus: `portfolio:export`. Produces a polished, fully self-contained,
+read-only **portfolio HTML page** (inline CSS, no JS required) for sharing as an engineering portfolio: header with
+title + stats, category progress bars, a static SVG snapshot of the tree (unlocked/in-progress highlighted; can be
+computed with `PSP.graph.computeLayout(nodes)`), cards for unlocked & in-progress techs with descriptions and log
+entries (escaped), and a timeline. Downloads as `petro-space-program-portfolio-YYYY-MM-DD.html`.
+
+### app.js (extended)
+More-menu gains: Open file…, Save, Save as…, Autosave toggle, Undo, Redo, Log timeline, Export portfolio,
+Restore backup…. Shortcuts: Ctrl/Cmd+Z undo, Ctrl/Cmd+Shift+Z & Ctrl+Y redo, Ctrl/Cmd+S save, Ctrl/Cmd+O open,
+T timeline. Topbar buttons: `#btn-undo`, `#btn-redo` (icons ↶ ↷, disabled per `history:changed`).
+Modules may be missing at runtime: always guard (`PSP.files && ...`).
+
+### New bus events
+| event | payload | emitted by |
+|---|---|---|
+| `history:changed` | `{canUndo, canRedo}` | store |
+| `file:open` / `file:save` / `file:saveAs` | `{}` | app |
+| `file:status` | `{linked, name, dirty, autosave, lastSaved}` | files |
+| `timeline:open` | `{}` | app, panel |
+| `portfolio:export` | `{}` | app |
+
+z-index: modals 50 (timeline uses the modal layer). Class prefixes: files `.f-`, timeline `.t-`, portfolio `.pf-`.

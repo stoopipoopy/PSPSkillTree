@@ -239,9 +239,12 @@
   }
 
   /* ---------------- small app modal ---------------- */
-  /** Shows a modal with given content and buttons. buttons: [{text, value, class}] → Promise<value|null> */
-  function appModal(title, bodyNodes, buttons) {
-    return new Promise(function (resolve) {
+  /** Shows a modal with given content and buttons. buttons: [{text, value, class}] → Promise<value|null>
+   *  The returned promise carries a `.close(value)` method so body controls can close it. */
+  function appModal(title, bodyNodes, buttons, opts) {
+    opts = opts || {};
+    var closeFn = null;
+    var promise = new Promise(function (resolve) {
       var prevFocus = document.activeElement;
       var done = false;
       var backdrop;
@@ -250,16 +253,20 @@
         done = true;
         document.removeEventListener('keydown', onKey, true);
         backdrop.remove();
-        if (prevFocus && typeof prevFocus.focus === 'function') prevFocus.focus();
+        if (prevFocus && typeof prevFocus.focus === 'function' && document.contains(prevFocus)) prevFocus.focus();
         resolve(value);
       };
+      closeFn = close;
       var onKey = function (e) {
-        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(null); }
+        if (e.key !== 'Escape') return;
+        // a confirm dialog on top of this modal handles its own Escape
+        if (document.querySelector('dialog[open]')) return;
+        e.preventDefault(); e.stopPropagation(); close(null);
       };
       var btnEls = (buttons || [{ text: 'Close', value: null, class: 'btn btn-primary' }]).map(function (b) {
         return el('button', { type: 'button', class: b.class || 'btn', 'on:click': function () { close(b.value); } }, b.text);
       });
-      var dialog = el('div', { class: 'app-modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
+      var dialog = el('div', { class: 'app-modal' + (opts.className ? ' ' + opts.className : ''), role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
         el('h2', { text: title }),
         bodyNodes,
         el('div', { class: 'app-modal-actions' }, btnEls));
@@ -272,27 +279,40 @@
       var primary = btnEls[btnEls.length - 1];
       if (primary) primary.focus();
     });
+    promise.close = function (value) { if (closeFn) closeFn(value === undefined ? null : value); };
+    return promise;
   }
+
+  var IS_MAC = /Mac|iPhone|iPad/i.test((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || '');
+  var MOD = IS_MAC ? '⌘' : 'Ctrl+';
 
   function showShortcuts() {
     var rows = [
       ['N', 'New tech'],
       ['F', 'Fit tree to view'],
       ['L', 'Open suggestion library'],
+      ['T', 'Open the log timeline'],
       ['/', 'Focus search'],
       ['Enter', 'In search: jump to first match'],
       ['↑ ↓', 'In search: move through results'],
       ['Esc', 'Clear search / close menus & dialogs'],
+      [MOD + 'Z', 'Undo'],
+      [(IS_MAC ? '⌘⇧Z' : 'Ctrl+Shift+Z'), 'Redo'],
+      IS_MAC ? null : ['Ctrl+Y', 'Redo (alternative)'],
+      [MOD + 'S', 'Save to file'],
+      [(IS_MAC ? '⌘⇧S' : 'Ctrl+Shift+S'), 'Save to a new file'],
+      [MOD + 'O', 'Open a file'],
       ['?', 'Show this help'],
       ['Double-click', 'Edit a tech (or rename the tree title)'],
       ['Drag / wheel', 'Pan / zoom the tree']
     ];
     var dl = el('dl', { class: 'app-shortcuts' });
     rows.forEach(function (r) {
+      if (!r) return;
       dl.appendChild(el('dt', null, el('kbd', { text: r[0] })));
       dl.appendChild(el('dd', { text: r[1] }));
     });
-    appModal('Keyboard shortcuts', dl);
+    appModal('Keyboard shortcuts', [dl, el('p', { class: 'app-modal-note', text: 'Undo / redo shortcuts act on text while you are typing in a field.' })]);
   }
 
   function showAbout() {
@@ -301,16 +321,24 @@
       el('p', { text: 'A KSP-style skill tree of amateur rocketry and aerospace-engineering technologies. ' +
         'Unlock techs as you master them, keep dated log entries of your builds, flights and tests, ' +
         'and add your own techs or pull from the suggestion library.' }),
-      el('p', { text: 'Everything is stored locally in your browser and works fully offline. ' +
-        'Use Export to back up your tree as JSON, or export a Markdown log for your portfolio.' })
+      el('p', { text: 'This is a local desktop app: it runs entirely on your computer and works fully offline. ' +
+        'Your data is stored in this app’s own browser profile on this machine — nothing is uploaded anywhere.' }),
+      el('p', { text: 'For a real backup, use File → Save (' + MOD + 'S) to keep your tree in a .psp.json file on disk ' +
+        '(turn on Autosave to keep it updated), or Restore backup… to roll back to an automatic snapshot. ' +
+        'You can also export a Markdown log or a portfolio page to share.' })
     ];
     appModal('About', body);
   }
 
   /* ---------------- boot ---------------- */
-  function safeInit(name) {
+  /** optional modules (Round 2: files, timeline, portfolio) only log a warning when absent */
+  function safeInit(name, optional) {
     var mod = PSP[name];
     if (!mod || typeof mod.init !== 'function') {
+      if (optional) {
+        console.warn('[PSP.app] optional module "' + name + '" is not available');
+        return false;
+      }
       console.error('[PSP.app] module "' + name + '" is missing or has no init()');
       util.toast('Failed to load the ' + name + ' module. Some features may be unavailable.', 'error');
       return false;
@@ -337,10 +365,11 @@
     dom.moreMenu = $('more-menu');
     dom.importFile = $('import-file');
 
-    ['store', 'graph', 'panel', 'editor'].forEach(safeInit);
+    ['store', 'graph', 'panel', 'editor'].forEach(function (name) { safeInit(name); });
+    ['files', 'timeline', 'portfolio'].forEach(function (name) { safeInit(name, true); });
 
     var steps = [setupTitle, setupButtonLabels, setupSearch, setupFilter, setupStats, setupLegend,
-      setupButtons, setupMoreMenu, setupMenusDismiss, setupKeyboard, setupToasts, setupBus];
+      setupButtons, setupHistory, setupMoreMenu, setupMenusDismiss, setupKeyboard, setupToasts, setupBus];
     steps.forEach(function (fn) {
       try { fn(); } catch (err) { console.error('[PSP.app] setup step failed:', err); }
     });
@@ -788,8 +817,8 @@
   function setupLegend() {
     if (!dom.legend) return;
     var pref = lsGet(LEGEND_KEY);
-    // no saved preference: start collapsed on small screens so the legend doesn't bury the tree
-    var narrow = window.matchMedia && window.matchMedia('(max-width: 640px), (max-height: 560px)').matches;
+    // no saved preference (first run): start collapsed below 1100px so the legend doesn't bury the tree
+    var narrow = window.matchMedia && window.matchMedia('(max-width: 1099.98px), (max-height: 560px)').matches;
     if (pref === '1' || (pref == null && narrow)) dom.legend.classList.add('collapsed');
     renderLegend();
   }
@@ -957,6 +986,193 @@
     if (dom.importFile) dom.importFile.addEventListener('change', handleImportFile);
   }
 
+  /* ---------------- undo / redo ---------------- */
+  var histState = { canUndo: false, canRedo: false };
+
+  function hasHistory() {
+    return hasStore() && typeof PSP.store.undo === 'function' && typeof PSP.store.redo === 'function';
+  }
+
+  function readHistory() {
+    if (!hasHistory()) return { canUndo: false, canRedo: false };
+    var s = PSP.store;
+    try {
+      return {
+        canUndo: typeof s.canUndo === 'function' ? !!s.canUndo() : true,
+        canRedo: typeof s.canRedo === 'function' ? !!s.canRedo() : true
+      };
+    } catch (err) { return { canUndo: false, canRedo: false }; }
+  }
+
+  function renderHistory(h) {
+    if (h) histState = { canUndo: !!h.canUndo, canRedo: !!h.canRedo };
+    var pairs = [[dom.undoBtn, histState.canUndo], [dom.redoBtn, histState.canRedo],
+      [dom.undoItem, histState.canUndo], [dom.redoItem, histState.canRedo]];
+    pairs.forEach(function (p) { if (p[0]) p[0].disabled = !p[1]; });
+  }
+
+  /** One short-lived toast, reused for rapid repeats so undo spam doesn't stack toasts. */
+  var quickToast = { el: null, timer: 0 };
+  function flashToast(message) {
+    var root = $('toasts');
+    if (!root) return;
+    var t = quickToast.el;
+    if (!t || !t.isConnected || t.dataset.dismissing) {
+      t = quickToast.el = el('div', { class: 'toast toast-info app-toast-quick', role: 'status' });
+      root.appendChild(t);
+      requestAnimationFrame(function () { t.classList.add('show'); });
+    }
+    t.textContent = message;
+    clearTimeout(quickToast.timer);
+    quickToast.timer = setTimeout(function () {
+      if (quickToast.el === t) quickToast.el = null;
+      dismissToast(t);
+    }, 1100);
+  }
+
+  function doUndo() {
+    if (!hasHistory()) { flashToast('Undo is unavailable'); return; }
+    var ok = false;
+    try { ok = PSP.store.undo(); } catch (err) { console.error(err); util.toast('Undo failed: ' + err.message, 'error'); return; }
+    flashToast(ok ? '↶ Undid' : 'Nothing to undo');
+    renderHistory(readHistory());
+  }
+
+  function doRedo() {
+    if (!hasHistory()) { flashToast('Redo is unavailable'); return; }
+    var ok = false;
+    try { ok = PSP.store.redo(); } catch (err) { console.error(err); util.toast('Redo failed: ' + err.message, 'error'); return; }
+    flashToast(ok ? '↷ Redid' : 'Nothing to redo');
+    renderHistory(readHistory());
+  }
+
+  function setupHistory() {
+    dom.undoBtn = $('btn-undo');
+    dom.redoBtn = $('btn-redo');
+    if (dom.undoBtn) {
+      dom.undoBtn.setAttribute('aria-label', 'Undo');
+      dom.undoBtn.title = 'Undo (' + MOD + 'Z)';
+      dom.undoBtn.addEventListener('click', doUndo);
+    }
+    if (dom.redoBtn) {
+      dom.redoBtn.setAttribute('aria-label', 'Redo');
+      dom.redoBtn.title = 'Redo (' + (IS_MAC ? '⌘⇧Z' : 'Ctrl+Shift+Z') + ')';
+      dom.redoBtn.addEventListener('click', doRedo);
+    }
+    bus.on('history:changed', function (p) {
+      renderHistory(p && typeof p.canUndo === 'boolean' ? p : readHistory());
+    });
+    renderHistory(readHistory());
+  }
+
+  /* ---------------- file / timeline / portfolio / backups ---------------- */
+  function hasFiles() { return !!(PSP.files && typeof PSP.files.save === 'function'); }
+
+  function fileAction(evt) {
+    if (!hasFiles()) {
+      util.toast('Saving to a file isn’t available in this build. Use Export JSON instead.', 'warn');
+      return;
+    }
+    bus.emit(evt, {});
+  }
+
+  function getAutosave() {
+    try { return !!(PSP.files && typeof PSP.files.getAutosave === 'function' && PSP.files.getAutosave()); }
+    catch (err) { return false; }
+  }
+
+  function setAutosave(on) {
+    if (!PSP.files || typeof PSP.files.setAutosave !== 'function') return;
+    try { PSP.files.setAutosave(!!on); } catch (err) {
+      console.error(err);
+      util.toast('Could not change autosave: ' + err.message, 'error');
+    }
+    syncAutosaveCheck();
+  }
+
+  function syncAutosaveCheck() {
+    if (dom.autosaveCheck) dom.autosaveCheck.checked = getAutosave();
+  }
+
+  function openTimeline() {
+    if (!PSP.timeline) { util.toast('The log timeline isn’t available in this build.', 'warn'); return; }
+    closeAllMenus(false);
+    bus.emit('timeline:open', {});
+  }
+
+  function exportPortfolio() {
+    if (!PSP.portfolio) { util.toast('Portfolio export isn’t available in this build.', 'warn'); return; }
+    bus.emit('portfolio:export', {});
+  }
+
+  function formatBackupTime(iso) {
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return String(iso || 'Unknown time');
+    var datePart = util.formatDate(d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'));
+    var timePart = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    return datePart + ', ' + timePart;
+  }
+
+  function relTime(iso) {
+    var ms = Date.now() - new Date(iso).getTime();
+    if (!isFinite(ms) || ms < 0) return '';
+    var m = Math.round(ms / 60000);
+    if (m < 1) return 'just now';
+    if (m < 60) return m + ' min ago';
+    var h = Math.round(m / 60);
+    if (h < 48) return h + ' h ago';
+    return Math.round(h / 24) + ' days ago';
+  }
+
+  function showBackups() {
+    var s = PSP.store;
+    if (!hasStore() || typeof s.listBackups !== 'function' || typeof s.restoreBackup !== 'function') {
+      util.toast('Automatic backups aren’t available in this build.', 'warn');
+      return;
+    }
+    var list = [];
+    try { list = (s.listBackups() || []).slice(); } catch (err) { console.error(err); }
+    list.sort(function (a, b) { return String(b.at || '').localeCompare(String(a.at || '')); });
+
+    var modal;
+    var body = [el('p', { text: 'Automatic snapshots of your tree, kept in this app’s storage (up to 10, taken every few minutes ' +
+      'while you work and before imports or resets). Restoring replaces the current tree — you can undo it.' })];
+    if (!list.length) {
+      body.push(el('div', { class: 'app-backup-empty', text: 'No automatic backups yet. They appear after you’ve been making changes for a while.' }));
+    } else {
+      var ul = el('ul', { class: 'app-backup-list', role: 'list' });
+      list.forEach(function (b) {
+        var count = typeof b.count === 'number' ? b.count + ' tech' + (b.count === 1 ? '' : 's') : '';
+        ul.appendChild(el('li', { class: 'app-backup-item' },
+          el('div', { class: 'app-backup-info' },
+            el('span', { class: 'app-backup-date', text: formatBackupTime(b.at) }),
+            el('span', { class: 'app-backup-meta', text: [relTime(b.at), count].filter(Boolean).join(' · ') })),
+          el('button', {
+            type: 'button', class: 'btn btn-sm', 'on:click': function () {
+              util.confirm('Restore the backup from ' + formatBackupTime(b.at) + (count ? ' (' + count + ')' : '') + '?\n\n' +
+                'Your current tree will be replaced. You can undo this with ' + MOD + 'Z.', { okText: 'Restore backup', danger: true })
+                .then(function (ok) {
+                  if (!ok) return;
+                  try {
+                    s.restoreBackup(b.id);
+                    if (modal) modal.close(null);
+                    renderTitle();
+                    bus.emit('node:select', { id: null });
+                    bus.emit('view:fit', {});
+                    util.toast('Backup restored.', 'success');
+                  } catch (err) {
+                    console.error(err);
+                    util.toast('Could not restore backup: ' + err.message, 'error');
+                  }
+                });
+            }
+          }, 'Restore')));
+      });
+      body.push(ul);
+    }
+    modal = appModal('Restore backup', body, null, { className: 'app-modal-wide' });
+  }
+
   /* ---------------- more menu ---------------- */
   function setupMoreMenu() {
     var m = dom.moreMenu;
@@ -967,7 +1183,7 @@
 
     var item = function (icon, label, fn, opts) {
       opts = opts || {};
-      return el('button', {
+      var b = el('button', {
         type: 'button', role: 'menuitem',
         class: 'menu-item' + (opts.danger ? ' menu-danger' : '') + (opts.compact ? ' ' + (opts.compact === true ? 'app-compact-only' : opts.compact) : ''),
         'on:click': function () { closeMenu(m, dom.moreBtn, false); fn(); }
@@ -975,29 +1191,67 @@
         el('span', { class: 'menu-icon', 'aria-hidden': 'true', text: icon }),
         el('span', { text: label }),
         opts.kbd ? el('kbd', { class: 'menu-kbd', text: opts.kbd }) : null);
+      if (opts.disabled) b.disabled = true;
+      return b;
     };
+    var heading = function (text) { return el('div', { class: 'menu-heading', role: 'presentation', text: text }); };
+    var sep = function (cls) { return el('div', { class: 'menu-sep' + (cls ? ' ' + cls : ''), role: 'separator' }); };
+    var noFiles = !hasFiles();
 
-    m.appendChild(item('📚', 'Suggestion library', function () { bus.emit('library:open', {}); }, { compact: 'app-compact-lib', kbd: 'L' }));
-    m.appendChild(item('🧭', 'Auto-layout', doRelayout, { compact: true }));
+    // File
+    m.appendChild(heading('File'));
+    m.appendChild(item('📂', 'Open file…', function () { fileAction('file:open'); }, { kbd: MOD + 'O', disabled: noFiles }));
+    m.appendChild(item('💾', 'Save', function () { fileAction('file:save'); }, { kbd: MOD + 'S', disabled: noFiles }));
+    m.appendChild(item('📄', 'Save as…', function () { fileAction('file:saveAs'); }, { disabled: noFiles }));
+    dom.autosaveCheck = el('input', { type: 'checkbox', role: 'menuitemcheckbox' });
+    dom.autosaveCheck.checked = getAutosave();
+    dom.autosaveCheck.disabled = noFiles || typeof PSP.files.setAutosave !== 'function';
+    dom.autosaveCheck.addEventListener('change', function () { setAutosave(dom.autosaveCheck.checked); });
+    var autosaveRow = el('label', { class: 'menu-check app-menu-autosave', title: 'Keep the linked file updated automatically after every change' },
+      dom.autosaveCheck, el('span', { text: 'Autosave to file' }));
+    if (dom.autosaveCheck.disabled) autosaveRow.classList.add('is-disabled');
+    m.appendChild(autosaveRow);
     m.appendChild(item('⬇️', 'Export JSON', doExport, { compact: true }));
     m.appendChild(item('⬆️', 'Import JSON', doImportPick, { compact: true }));
-    m.appendChild(el('div', { class: 'menu-sep app-compact-only', role: 'separator' }));
-    m.appendChild(item('✏️', 'Rename tree…', renameViaModal));
     m.appendChild(item('📝', 'Export as Markdown log', downloadMarkdown));
     m.appendChild(item('🖨️', 'Print / save PDF', function () { window.print(); }));
-    m.appendChild(el('div', { class: 'menu-sep', role: 'separator' }));
+
+    // Edit
+    m.appendChild(sep());
+    m.appendChild(heading('Edit'));
+    dom.undoItem = item('↶', 'Undo', doUndo, { kbd: MOD + 'Z' });
+    dom.redoItem = item('↷', 'Redo', doRedo, { kbd: IS_MAC ? '⌘⇧Z' : 'Ctrl+Shift+Z' });
+    m.appendChild(dom.undoItem);
+    m.appendChild(dom.redoItem);
+    m.appendChild(item('✏️', 'Rename tree…', renameViaModal));
+    m.appendChild(item('🧭', 'Auto-layout', doRelayout, { compact: true }));
+
+    // View
+    m.appendChild(sep());
+    m.appendChild(heading('View'));
+    m.appendChild(item('📚', 'Suggestion library', function () { bus.emit('library:open', {}); }, { compact: 'app-compact-lib', kbd: 'L' }));
+    m.appendChild(item('🗓️', 'Log timeline', openTimeline, { kbd: 'T', disabled: !PSP.timeline }));
+    m.appendChild(item('🌐', 'Export portfolio page', exportPortfolio, { disabled: !PSP.portfolio }));
+    m.appendChild(item('🕘', 'Restore backup…', showBackups, { disabled: !(hasStore() && typeof PSP.store.listBackups === 'function') }));
+
+    m.appendChild(sep());
     m.appendChild(item('⌨️', 'Keyboard shortcuts', showShortcuts, { kbd: '?' }));
     m.appendChild(item('ℹ️', 'About', showAbout));
-    m.appendChild(el('div', { class: 'menu-sep', role: 'separator' }));
+    m.appendChild(sep());
     m.appendChild(item('⚠️', 'Reset to default tree', doReset, { danger: true }));
+    renderHistory();
 
     dom.moreBtn.addEventListener('click', function (e) {
       e.stopPropagation();
+      if (m.hidden) { syncAutosaveCheck(); renderHistory(readHistory()); }
       toggleMenu(m, dom.moreBtn);
+    });
+    bus.on('file:status', function (p) {
+      if (dom.autosaveCheck && p && typeof p.autosave === 'boolean') dom.autosaveCheck.checked = p.autosave;
     });
     m.addEventListener('keydown', function (e) {
       if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
-      var items = Array.prototype.filter.call(m.querySelectorAll('.menu-item'), function (b) {
+      var items = Array.prototype.filter.call(m.querySelectorAll('.menu-item:not(:disabled), .menu-check input:not(:disabled)'), function (b) {
         return b.offsetParent !== null;
       });
       if (!items.length) return;
@@ -1009,6 +1263,36 @@
   }
 
   /* ---------------- keyboard ---------------- */
+  /** Ctrl/Cmd shortcuts. Returns true when handled. */
+  function handleModShortcut(e) {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey) return false;
+    var k = String(e.key || '').toLowerCase();
+    var typing = isTyping(e.target);
+    if (k === 's') {
+      // always swallow the browser's "Save page" dialog
+      e.preventDefault();
+      if (e.repeat) return true;
+      closeAllMenus(false);
+      fileAction(e.shiftKey ? 'file:saveAs' : 'file:save');
+      return true;
+    }
+    if (k === 'o') {
+      e.preventDefault();
+      if (e.repeat || modalOpen()) return true;
+      closeAllMenus(false);
+      fileAction('file:open');
+      return true;
+    }
+    var isUndo = k === 'z' && !e.shiftKey;
+    var isRedo = (k === 'z' && e.shiftKey) || (k === 'y' && e.ctrlKey && !e.metaKey && !e.shiftKey);
+    if (!isUndo && !isRedo) return false;
+    // while typing, leave native text undo alone; dialogs have their own context
+    if (typing || modalOpen()) return false;
+    e.preventDefault();
+    if (isUndo) doUndo(); else doRedo();
+    return true;
+  }
+
   function setupKeyboard() {
     document.addEventListener('keydown', function (e) {
       if (e.defaultPrevented) return;
@@ -1016,6 +1300,7 @@
         if (openMenus.length) { e.preventDefault(); closeAllMenus(); }
         return;
       }
+      if (handleModShortcut(e)) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (isTyping(e.target) || modalOpen()) return;
       var k = e.key;
@@ -1034,6 +1319,9 @@
         e.preventDefault();
         closeAllMenus(false);
         bus.emit('library:open', {});
+      } else if (k === 't' || k === 'T') {
+        e.preventDefault();
+        openTimeline();
       } else if (k === '?') {
         e.preventDefault();
         closeAllMenus(false);
@@ -1071,7 +1359,10 @@
     bus.on('state:changed', function (p) {
       renderStats();
       renderLegend();
-      if (p && (p.reason === 'import' || p.reason === 'reset' || p.reason === 'update' || !p.reason)) renderTitle();
+      if (p && (p.reason === 'import' || p.reason === 'reset' || p.reason === 'update' || p.reason === 'undo' ||
+        p.reason === 'redo' || p.reason === 'batch' || !p.reason)) renderTitle();
+      // fallback for stores that don't emit history:changed
+      if (hasHistory()) renderHistory(readHistory());
       if (dom.search && document.activeElement === dom.search) renderResults();
     });
   }

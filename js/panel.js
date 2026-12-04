@@ -24,7 +24,7 @@
   }
 
   function freshUi() {
-    return { adding: false, addDraft: blankDraft(), editingLogId: null, editDraft: null, celebrate: false, focusAfter: null, expanded: {} };
+    return { adding: false, addDraft: blankDraft(), editingLogId: null, editDraft: null, celebrate: false, focusAfter: null, expanded: {}, pathAll: false };
   }
 
   function store() { return PSP.store; }
@@ -105,6 +105,50 @@
   function prettyUrl(url) {
     var s = url.replace(/^(https?:\/\/|mailto:)/i, '').replace(/^www\./i, '').replace(/\/$/, '');
     return s.length > 64 ? s.slice(0, 61) + '…' : s;
+  }
+
+  function isLibraryNode(node) {
+    return (node.tags || []).some(function (t) { return String(t).toLowerCase() === 'library'; });
+  }
+
+  /** Newest ISO date among the node's log entries, or null. */
+  function lastLogDate(node) {
+    var best = null;
+    (node.log || []).forEach(function (e) {
+      if (e && isIsoDate(e.date) && (!best || e.date > best)) best = e.date;
+    });
+    return best;
+  }
+
+  /**
+   * All not-yet-unlocked ancestors of `id` that stand between it and being unlockable,
+   * in a valid topological order (prereqs before dependents). Traversal stops at unlocked
+   * techs: an unlocked prerequisite already satisfies its branch.
+   */
+  function pathToUnlock(id) {
+    var seen = {};
+    var out = [];
+    var stack = (getNode(id) && getNode(id).requires || []).slice();
+    while (stack.length) {
+      var rid = stack.pop();
+      if (seen[rid] || rid === id) continue;
+      seen[rid] = true;
+      var n = getNode(rid);
+      if (!n || stateOf(rid) === 'unlocked') continue;
+      out.push(n);
+      (n.requires || []).forEach(function (r) { if (!seen[r]) stack.push(r); });
+    }
+    // depth(child) > depth(parent) always, so sorting by depth yields a topological order.
+    var depth = {};
+    out.forEach(function (n) { depth[n.id] = depthOf(n.id); });
+    out.sort(function (a, b) {
+      if (depth[a.id] !== depth[b.id]) return depth[a.id] - depth[b.id];
+      var sa = stateOf(a.id), sb = stateOf(b.id);
+      var rank = { 'in-progress': 0, available: 1, locked: 2 };
+      if (rank[sa] !== rank[sb]) return (rank[sa] || 0) - (rank[sb] || 0);
+      return String(a.title).localeCompare(String(b.title));
+    });
+    return out;
   }
 
   function anchor(url, label) {
@@ -268,6 +312,7 @@
       buildStatus(node),
       buildAbout(node),
       buildRequires(node),
+      buildPath(node),
       buildUnlocks(node),
       buildLog(node)
     ));
@@ -289,11 +334,19 @@
         cat.label),
       stateBadge(state),
       node.custom ? el('span', { class: 'chip p-custom', title: 'Created by you' }, 'custom') : null,
+      isLibraryNode(node) ? el('span', { class: 'chip p-lib-badge', title: 'Added from the Tech Library' }, '📚 from Library') : null,
       el('span', {
         class: 'p-tier',
         title: depth === 0 ? 'Root tech — no prerequisites' : 'Depth ' + depth + ' in the requirement chain'
       }, 'Tier ' + (depth + 1))
     );
+    var last = lastLogDate(node);
+    if (last) {
+      meta.appendChild(el('span', {
+        class: 'p-lastlog',
+        title: 'Most recent engineering log entry'
+      }, 'Last log: ', el('time', { datetime: last }, util.formatDate(last))));
+    }
 
     return el('header', { class: 'p-header' + (ui.celebrate ? ' p-celebrate' : '') },
       el('div', { class: 'p-icon', 'aria-hidden': 'true' }, node.icon || cat.icon),
@@ -469,6 +522,57 @@
     return sec;
   }
 
+  var PATH_PREVIEW = 8;
+
+  /** "Path to unlock": every remaining ancestor, in an order you could actually work through. */
+  function buildPath(node) {
+    if (stateOf(node.id) !== 'locked') return null;
+    var steps = pathToUnlock(node.id);
+    if (!steps.length) return null;
+    var ready = steps.filter(function (s) { return stateOf(s.id) !== 'locked'; }).length;
+    var sec = section('path', 'Path to unlock',
+      el('span', { class: 'p-count p-path-count' }, plural(steps.length, 'tech') + ' to go'));
+    sec.appendChild(el('p', { class: 'p-hint p-path-hint' },
+      ready ? plural(ready, 'step is', 'steps are') + ' ready to work on now (highlighted). Work top to bottom.'
+        : 'Work top to bottom — each step only needs the ones above it.'));
+
+    var showAll = !!ui.pathAll || steps.length <= PATH_PREVIEW + 1;
+    var visible = showAll ? steps : steps.slice(0, PATH_PREVIEW);
+    var list = el('ol', { class: 'p-path-list' });
+    visible.forEach(function (s, i) {
+      var st = stateOf(s.id);
+      list.appendChild(el('li', { class: 'p-path-item', dataset: { state: st } },
+        el('span', { class: 'p-path-num', 'aria-hidden': 'true' }, String(i + 1)),
+        nodeLinkButton(s, 'path-' + s.id)
+      ));
+    });
+    list.appendChild(el('li', { class: 'p-path-item p-path-goal', dataset: { state: 'goal' } },
+      el('span', { class: 'p-path-num', 'aria-hidden': 'true' }, '★'),
+      el('span', { class: 'p-path-goal-text' },
+        el('span', { class: 'p-node-icon', 'aria-hidden': 'true' }, node.icon || util.catOf(node).icon),
+        el('span', { class: 'p-node-title' }, node.title),
+        el('span', { class: 'p-node-state' }, 'Goal'))
+    ));
+    if (!showAll) {
+      var rest = steps.length - visible.length;
+      list.insertBefore(el('li', { class: 'p-path-more' },
+        el('button', {
+          type: 'button', class: 'p-linkbtn', dataset: { pk: 'path-more' },
+          'on:click': function () { ui.pathAll = true; render(); }
+        }, 'Show ' + plural(rest, 'more step'))
+      ), list.lastChild);
+    } else if (ui.pathAll && steps.length > PATH_PREVIEW + 1) {
+      list.insertBefore(el('li', { class: 'p-path-more' },
+        el('button', {
+          type: 'button', class: 'p-linkbtn', dataset: { pk: 'path-more' },
+          'on:click': function () { ui.pathAll = false; render(); }
+        }, 'Show fewer')
+      ), list.lastChild);
+    }
+    sec.appendChild(list);
+    return sec;
+  }
+
   function buildUnlocks(node) {
     var kids = childrenOf(node.id).slice().sort(function (a, b) {
       return String(a.title).localeCompare(String(b.title));
@@ -542,6 +646,18 @@
     var sec = section('log', 'Engineering log', el('div', { class: 'p-section-tools' },
       entries.length ? el('span', { class: 'p-count' }, plural(entries.length, 'entry', 'entries')) : null,
       addBtn
+    ));
+
+    // Always offered: timeline.js loads after panel.js, so check for it at click time.
+    sec.appendChild(el('div', { class: 'p-log-subbar' },
+      el('button', {
+        type: 'button', class: 'p-linkbtn p-timeline-link', dataset: { pk: 'log-timeline' },
+        title: 'Open the log timeline across all techs (T)',
+        'on:click': function () {
+          if (!PSP.timeline) { util.toast('The log timeline is not available.', 'warn'); return; }
+          bus.emit('timeline:open', {});
+        }
+      }, '🕒 View in timeline')
     ));
 
     if (ui.adding) {
