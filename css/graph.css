@@ -1,0 +1,263 @@
+/* Petro Space Program — graph (svg#graph, #minimap). Uses SPEC variables from base.css. */
+
+#graph-wrap {
+  position: relative;
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background:
+    radial-gradient(ellipse 80% 70% at 45% 40%, rgba(56, 189, 248, .06), transparent 70%),
+    radial-gradient(ellipse 60% 50% at 85% 90%, rgba(167, 139, 250, .05), transparent 70%),
+    var(--bg);
+}
+
+#graph {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  z-index: 1;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  outline: none;
+  font-family: var(--font);
+}
+#graph.g-panning { cursor: grabbing; }
+#graph.g-dragging, #graph.g-dragging .g-node { cursor: grabbing; }
+
+/* ---------------- background ---------------- */
+.g-star { fill: #cfe0ff; }
+.g-grid-minor { fill: none; stroke: rgba(120, 150, 220, .055); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.g-grid-major { fill: none; stroke: rgba(120, 150, 220, .11); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.g-bg-stars, .g-bg-grid { pointer-events: all; }
+.g-empty { fill: var(--text-dim); font-size: 14px; font-family: var(--font); pointer-events: none; }
+
+/* ---------------- tiers ---------------- */
+.g-tier { pointer-events: none; }
+.g-tier-band { fill: rgba(140, 170, 255, .022); stroke: rgba(140, 170, 255, .06); stroke-width: 1; stroke-dasharray: 3 6; }
+.g-tier-label { font-family: var(--mono); font-size: 11px; letter-spacing: .14em; }
+.g-tier-name { fill: var(--text-dim); font-weight: 700; }
+.g-tier-count { fill: var(--text-dim); opacity: .6; letter-spacing: .04em; }
+.g-tier-done .g-tier-name { fill: var(--state-unlocked); }
+.g-tier-done .g-tier-band { stroke: rgba(34, 197, 94, .18); }
+.g-far .g-tier-label { font-size: 22px; }
+
+/* ---------------- edges ---------------- */
+.g-edges { pointer-events: none; }
+.g-edge { transition: opacity .18s ease; }
+.g-edge path { fill: none; stroke-linecap: round; }
+.g-edge-line { stroke: #2a3a64; stroke-opacity: .7; stroke-width: 2; transition: stroke .2s, stroke-width .2s, stroke-opacity .2s; }
+.g-e-src-on .g-edge-line { stroke: var(--g-edge-c, var(--accent)); stroke-opacity: .7; stroke-width: 2.2; }
+.g-e-done .g-edge-line { stroke: var(--state-unlocked); stroke-opacity: .75; }
+.g-edge-halo { stroke: var(--state-available); stroke-opacity: .06; stroke-width: 7; }
+.g-e-done .g-edge-halo { stroke: var(--state-unlocked); stroke-opacity: .13; stroke-width: 8; }
+.g-edge-flow {
+  stroke: var(--state-progress);
+  stroke-width: 2.4;
+  stroke-dasharray: 6 10;
+  animation: g-flow .9s linear infinite;
+}
+/* zoomed-out overview: thinner, quieter wiring to cut the spaghetti */
+.g-far .g-edge-line { stroke-opacity: .5; }
+.g-far .g-edge-halo { display: none; }
+/* a selected node pulls its own wiring forward and quiets the rest */
+.g-has-sel .g-edge:not(.g-e-sel) { opacity: .45; }
+.g-e-sel .g-edge-line { stroke: var(--accent); stroke-opacity: 1; stroke-width: 2.8; }
+.g-far .g-e-sel .g-edge-line { stroke-width: 4; }
+
+@keyframes g-flow { to { stroke-dashoffset: -16; } }
+
+/* ---------------- nodes ---------------- */
+.g-node { cursor: pointer; outline: none; transition: opacity .18s ease; }
+.g-card {
+  fill: var(--panel);
+  stroke: var(--border);
+  stroke-width: 1.2;
+  transition: stroke .18s, stroke-width .18s, fill .18s;
+}
+.g-node:hover .g-card { stroke: #4b64a8; fill: var(--panel-2); }
+.g-inner { transition: opacity .18s; }
+.g-icon { font-size: 20px; pointer-events: none; }
+.g-title { fill: var(--text); font-family: var(--font); font-size: 13px; font-weight: 600; pointer-events: none; }
+.g-sub { fill: var(--text-dim); font-family: var(--mono); font-size: 10.5px; pointer-events: none; transition: opacity .18s; }
+.g-far .g-sub { opacity: 0; }
+.g-tint, .g-stripe { pointer-events: none; }
+
+/* state: locked */
+.g-s-locked .g-card { fill: #0a1020; stroke: #1c2848; }
+.g-s-locked .g-inner { opacity: .5; }
+.g-s-locked .g-stripe { opacity: .55; }
+.g-s-locked:hover .g-inner { opacity: .8; }
+
+/* state: available */
+.g-s-available .g-card { stroke: var(--state-available); stroke-width: 1.5; stroke-opacity: .9; }
+
+/* state: in progress */
+.g-s-in-progress .g-card { stroke: var(--state-progress); stroke-width: 1.6; }
+.g-progress-bar { fill: var(--state-progress); opacity: .55; }
+
+/* state: unlocked */
+.g-s-unlocked .g-card { stroke: var(--state-unlocked); stroke-width: 1.8; fill: #0e1d2a; }
+.g-s-unlocked:hover .g-card { fill: #12263a; stroke: #4ade80; }
+
+/* badges */
+.g-badge { pointer-events: none; }
+.g-badge-bg { fill: rgba(58, 69, 102, .55); }
+.g-lock-body { fill: var(--text-dim); }
+.g-lock-shackle { fill: none; stroke: var(--text-dim); stroke-width: 1.5; stroke-linecap: round; }
+.g-badge-ok { fill: var(--state-unlocked); }
+.g-check { fill: none; stroke: #04210f; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.g-ring-track { fill: none; stroke: rgba(245, 158, 11, .25); stroke-width: 2.2; }
+.g-ring-arc { fill: none; stroke: var(--state-progress); stroke-width: 2.4; stroke-linecap: round; }
+.g-ring-dot { fill: var(--state-progress); }
+.g-spin { transform-box: fill-box; transform-origin: center; animation: g-spin 1.2s linear infinite; }
+.g-avail-ring { fill: none; stroke: var(--state-available); stroke-width: 1.6; stroke-opacity: .85; }
+.g-avail-dot { fill: var(--state-available); }
+
+@keyframes g-spin { to { transform: rotate(360deg); } }
+
+/* ports, combination marker, pin */
+.g-port { fill: var(--bg-2); stroke: #3a4c80; stroke-width: 1.5; pointer-events: none; }
+.g-s-unlocked .g-port-out { fill: var(--state-unlocked); stroke: var(--state-unlocked); }
+.g-combo { pointer-events: none; }
+.g-combo rect { fill: var(--bg-2); stroke: var(--accent-2); stroke-width: 1.3; }
+.g-combo text { fill: var(--accent-2); font-family: var(--mono); font-size: 10px; font-weight: 700; }
+.g-s-unlocked .g-combo rect { stroke: var(--state-unlocked); }
+.g-s-unlocked .g-combo text { fill: var(--state-unlocked); }
+.g-pin { fill: var(--accent); opacity: .7; pointer-events: none; display: none; }
+.g-pinned .g-pin { display: inline; }
+
+/* selection / focus */
+.g-sel-ring {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2.2;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .18s;
+}
+.g-selected .g-sel-ring { opacity: 1; }
+.g-node:focus-visible .g-sel-ring { opacity: .7; stroke-dasharray: 5 4; }
+.g-selected:focus-visible .g-sel-ring { opacity: 1; stroke-dasharray: none; }
+.g-pulse .g-sel-ring { animation: g-pulse 1.5s ease-out; }
+.g-dragged .g-card { stroke: var(--accent); }
+.g-dragged { opacity: .92; }
+
+@keyframes g-pulse {
+  0%   { opacity: 1; stroke-width: 2.2; }
+  25%  { opacity: 1; stroke-width: 6; }
+  60%  { opacity: 1; stroke-width: 2.2; }
+  80%  { opacity: 1; stroke-width: 4; }
+  100% { opacity: 1; stroke-width: 2.2; }
+}
+
+/* ---------------- filter dimming ---------------- */
+.g-filtering .g-node.g-dim { opacity: .14; }
+.g-filtering .g-edge.g-dim { opacity: .06; }
+.g-filtering .g-node.g-match .g-card { stroke-width: 2; }
+
+/* ---------------- hover chain highlight ---------------- */
+.g-hovering .g-node:not(.g-hl) { opacity: .2; }
+.g-hovering .g-edge:not(.g-hl) { opacity: .07; }
+.g-hovering .g-node.g-hl { opacity: 1; }
+.g-hovering .g-edge.g-hl { opacity: 1; }
+.g-hovering .g-edge.g-hl .g-edge-line { stroke-width: 3; stroke-opacity: 1; }
+.g-hovering .g-edge.g-hl:not(.g-e-src-on) .g-edge-line { stroke: #6f86c4; }
+.g-hovering .g-hl-anc .g-inner { opacity: 1; }
+.g-hl-child .g-card { stroke-dasharray: 4 3; }
+
+/* ---------------- minimap ---------------- */
+#minimap {
+  position: absolute;
+  right: 14px;
+  bottom: 14px;
+  z-index: 5;
+  width: 200px;
+  height: 130px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: rgba(12, 19, 36, .86);
+  box-shadow: var(--shadow);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  overflow: hidden;
+  transition: opacity .2s, border-color .2s, right .28s cubic-bezier(.2, .8, .2, 1);
+}
+/* keep the minimap + zoom controls reachable when the side panel (400px, fixed) is open */
+@media (min-width: 720px) {
+  #workspace:has(#panel.open) #minimap { right: calc(400px + 14px); }
+}
+#minimap:hover, #minimap.g-mm-active { border-color: #36508c; }
+#minimap.g-mm-empty .g-mm-canvas { opacity: .3; }
+.g-mm-canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: crosshair;
+  touch-action: none;
+}
+.g-mm-active .g-mm-canvas { cursor: grabbing; }
+.g-mm-zoom {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: rgba(7, 11, 22, .82);
+  opacity: .55;
+  transition: opacity .15s;
+}
+#minimap:hover .g-mm-zoom, .g-mm-zoom:focus-within { opacity: 1; }
+.g-mm-btn {
+  min-width: 20px;
+  height: 20px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-dim);
+  font: 600 12px/20px var(--mono);
+  cursor: pointer;
+}
+.g-mm-btn:hover { background: var(--panel-2); color: var(--text); }
+.g-mm-btn:focus-visible { outline: 1px solid var(--accent); outline-offset: 0; }
+.g-mm-pct { min-width: 38px; font-size: 10px; font-weight: 500; }
+
+@media (max-width: 720px) {
+  #minimap { width: 140px; height: 92px; right: 8px; bottom: 8px; }
+  .g-mm-pct { display: none; }
+}
+@media (max-width: 480px) {
+  #minimap { display: none; }
+}
+
+/* ---------------- reduced motion ---------------- */
+@media (prefers-reduced-motion: reduce) {
+  .g-edge-flow { animation: none; stroke-dasharray: 6 6; }
+  .g-spin { animation: none; }
+  .g-pulse .g-sel-ring { animation: none; }
+  .g-node, .g-edge, .g-card, .g-inner, .g-sel-ring { transition: none; }
+}
+
+/* ---------------- print ---------------- */
+@media print {
+  #graph-wrap { background: #fff; }
+  .g-bg-stars, .g-bg-grid { display: none; }
+  .g-card { fill: #fff; stroke: #888; }
+  .g-title { fill: #000; }
+  .g-sub, .g-tier-name, .g-tier-count { fill: #444; }
+  .g-edge-line { stroke: #999; }
+  .g-edge-halo { display: none; }
+}

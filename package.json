@@ -1,0 +1,15 @@
+{
+  "name": "petro-space-program-tech-tree",
+  "version": "1.0.0",
+  "description": "Petro Space Program — an offline, zero-dependency tech tree and engineering log for amateur rocketry.",
+  "private": true,
+  "license": "MIT",
+  "engines": {
+    "node": ">=16"
+  },
+  "scripts": {
+    "start": "node tools/serve.mjs",
+    "build": "node tools/build.mjs",
+    "test": "node tests/store.test.js"
+  }
+}

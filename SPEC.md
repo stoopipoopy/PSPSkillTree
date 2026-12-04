@@ -1,0 +1,192 @@
+# Petro Space Program — Tech Tree: Build Spec (contract for all contributors)
+
+A standalone, zero-dependency, zero-build web app: an interactive **skill/tech tree** of
+amateur-rocketry & aerospace-engineering technologies that doubles as an **engineering log**.
+Nodes are "unlocked" as the owner masters them; nodes have prerequisites ("requires") so
+e.g. `L1 Rocketry` → `L2 Rocketry`, and `L2 Rocketry` + `Interstages` → `Two-Stage Rocketry`,
+and `Two-Stage Rocketry` + `Flight Computers` → `Mature Two-Stage Rocketry`.
+Users can add / edit / delete any node (seeded or custom) and keep dated log entries per node.
+
+## Hard technical rules
+
+- **Plain classic `<script>` tags, NO ES modules, NO imports, NO npm deps, NO CDNs, NO fonts from the web.**
+  The app must work by double-clicking `index.html` (file:// protocol) fully offline.
+- Everything hangs off one global namespace: `window.PSP` (created in `js/core.js`, loaded first).
+  Each file is wrapped in an IIFE: `(function (PSP) { 'use strict'; ... })(window.PSP);`
+- Modern browsers only (Chrome/Edge/Firefox/Safari latest). ES2020 is fine.
+- Never use `innerHTML` with user-provided strings unless escaped via `PSP.util.esc()`.
+- Each module owns ONLY the files assigned to it. Do not edit other files; if you need
+  something from another module, rely on the API in this spec.
+- Script load order (in `index.html`): `js/core.js`, `data/seed.js`, `data/library.js`,
+  `js/store.js`, `js/graph.js`, `js/panel.js`, `js/editor.js`, `js/app.js`.
+  Modules must not run DOM work at load time except registering; `js/app.js` calls the
+  `init()` functions on `DOMContentLoaded` in this order: `store.init()`, `graph.init()`,
+  `panel.init()`, `editor.init()`, then its own setup.
+
+## File ownership
+
+| File(s) | Owner |
+|---|---|
+| `index.html`, `js/core.js`, `SPEC.md` | coordinator (already written; read-only for you) |
+| `data/seed.js`, `data/library.js` | content agent |
+| `js/store.js`, `tests/store.test.js` | store agent |
+| `js/graph.js`, `css/graph.css` | graph agent |
+| `js/panel.js`, `css/panel.css` | panel agent |
+| `js/editor.js`, `css/editor.css` | editor agent |
+| `js/app.js`, `css/base.css` | app-shell agent |
+| `manifest.webmanifest`, `sw.js`, `assets/*` (icons), `tools/build.mjs`, `dist/` | packaging agent |
+
+## Data model
+
+```js
+// A tech node
+{
+  id: 'l2-rocketry',            // unique slug, [a-z0-9-]+
+  title: 'L2 Rocketry',
+  category: 'propulsion',       // one of PSP.CATEGORIES keys (below)
+  icon: '🚀',                   // a single emoji (optional; falls back to category icon)
+  description: 'Short paragraph (1–3 sentences) of what this tech is / why it matters.',
+  requires: ['l1-rocketry'],    // ids of prerequisite nodes. ALL are required (AND).
+  tags: ['certification','tripoli'],
+  status: 'none',               // stored status: 'none' | 'in-progress' | 'unlocked'
+  unlockedAt: null,             // ISO date string 'YYYY-MM-DD' when unlocked, else null
+  pos: null,                    // optional manual layout override {x:number,y:number}; null = auto-layout
+  custom: false,                // true if created by the user (seed/library nodes are false)
+  log: [                        // engineering log entries, newest first is NOT required (sort on display)
+    { id: 'log-…', date: '2026-11-02', title: 'First L1 flight', body: 'Free text, newlines allowed.',
+      links: ['https://…'] }
+  ]
+}
+```
+
+**Derived state** (never stored) – `PSP.store.stateOf(id)`:
+- `'unlocked'` if status==='unlocked'
+- `'in-progress'` if status==='in-progress'
+- `'available'` if every id in `requires` is unlocked (or requires is empty)
+- `'locked'` otherwise.
+Status changes are NOT blocked by prerequisites (the owner may have learned things out of order),
+but the UI should show a soft warning when unlocking a node whose prereqs aren't all unlocked.
+
+**Depth / tier** (derived): `depth(id) = 0` if no requires, else `1 + max(depth(req))`.
+Requires graph must stay acyclic; `store` rejects edits that create cycles.
+
+### Categories — `PSP.CATEGORIES` (defined in core.js)
+
+| key | label | color var | icon |
+|---|---|---|---|
+| `foundations` | Foundations | `--cat-foundations` | 📐 |
+| `propulsion` | Propulsion | `--cat-propulsion` | 🔥 |
+| `structures` | Structures & Materials | `--cat-structures` | 🧱 |
+| `aerodynamics` | Aerodynamics | `--cat-aerodynamics` | 🌬️ |
+| `avionics` | Avionics & Electronics | `--cat-avionics` | 📟 |
+| `software` | Software & Simulation | `--cat-software` | 💻 |
+| `recovery` | Recovery | `--cat-recovery` | 🪂 |
+| `manufacturing` | Manufacturing | `--cat-manufacturing` | 🛠️ |
+| `testing` | Testing & Ground Systems | `--cat-testing` | 🧪 |
+| `vehicles` | Vehicles & Milestones | `--cat-vehicles` | 🛰️ |
+
+### Persisted state (localStorage key `psp.techtree.v1`)
+
+```js
+{ version: 1, title: 'Petro Space Program', nodes: [ ...Node ], updatedAt: ISO,
+  removedSeedIds: [ ... ] }   // so deleted seed nodes don't reappear
+```
+Export/import file format: the same object, plus `format: 'psp-techtree'`.
+
+## core.js (written) — `PSP.util`, `PSP.bus`, `PSP.CATEGORIES`
+
+- `PSP.bus.on(evt, fn)` → returns unsubscribe fn; `PSP.bus.off(evt, fn)`; `PSP.bus.emit(evt, payload)`.
+- `PSP.util.esc(str)` HTML-escape. `PSP.util.slugify(str)`. `PSP.util.uid(prefix)`.
+  `PSP.util.today()` → 'YYYY-MM-DD'. `PSP.util.el(tag, attrs, ...children)` tiny DOM builder
+  (attrs: `class`, `text`, `html`(trusted only), `on:click`, `dataset`, any other attr).
+  `PSP.util.debounce(fn, ms)`. `PSP.util.formatDate('YYYY-MM-DD')` → 'Nov 2, 2026'.
+  `PSP.util.toast(message, kind='info'|'success'|'warn'|'error')` shows a toast in `#toasts`.
+  `PSP.util.confirm(message, {okText, danger}) → Promise<boolean>` (simple modal using `#confirm-dialog`).
+  `PSP.util.catOf(node)` → category object (falls back to foundations).
+
+## Event bus contract (`PSP.bus`)
+
+| event | payload | emitted by | meaning |
+|---|---|---|---|
+| `state:changed` | `{reason, id?}` | store | any data change (reason: 'add','update','remove','status','log','import','reset','layout') |
+| `node:select` | `{id}` or `{id:null}` | graph, panel, app (search) | select a node (panel opens, graph highlights) |
+| `node:focus` | `{id}` | panel, app | pan/zoom graph to center that node (also selects) |
+| `node:edit` | `{id}` | panel, graph (dblclick) | open editor for an existing node |
+| `node:new` | `{requires?: string[]}` | app toolbar, panel ("add follow-up tech") | open editor for a new node |
+| `filter:changed` | `{query, categories:Set<string>|null, states:Set<string>|null}` | app | graph dims non-matching nodes |
+| `library:open` | `{}` | app | editor shows the suggestion-library browser |
+| `view:fit` | `{}` | app | graph fits whole tree in view |
+
+## store.js — `PSP.store`
+
+```
+init()                       // load from localStorage or seed (PSP.SEED) ; merge new seed nodes not removed
+getAll() -> Node[]           // live array copy (shallow-cloned nodes ok)
+get(id) -> Node|undefined
+stateOf(id) -> 'locked'|'available'|'in-progress'|'unlocked'
+depthOf(id) -> number
+children(id) -> Node[]       // nodes that list id in requires
+canAdd(partial) -> {ok, error?}
+add(partial) -> Node         // fills defaults, generates unique id from title if missing, custom:true unless partial.custom===false
+update(id, patch) -> Node    // validates requires (exist, no self, no cycle) – throws Error with message on invalid
+remove(id)                   // removes node, strips it from others' requires, records removedSeedIds if seed
+setStatus(id, status)        // sets unlockedAt=today when -> unlocked, null otherwise
+wouldCycle(id, requires) -> boolean
+addLog(id, {date,title,body,links}) -> entry
+updateLog(id, logId, patch); removeLog(id, logId)
+setPos(id, {x,y}|null)       // reason 'layout'
+clearAllPos()
+stats() -> {total, unlocked, inProgress, available, locked, byCategory:{[key]:{total,unlocked}}}
+exportData() -> object;  exportJSON() -> string (pretty)
+importData(objOrString, mode='replace'|'merge') -> {added, updated}   // validates; throws on bad file
+resetToSeed()                // wipe to PSP.SEED
+title / setTitle(str)
+```
+Every mutation saves to localStorage and emits `state:changed`.
+
+## Seed data — `data/seed.js`, `data/library.js`
+
+`PSP.SEED = [ Node-like objects with id,title,category,icon,description,requires,tags ]` (≈70–90 nodes,
+store fills defaults). `PSP.LIBRARY = [ same shape ]` (≈40 extra *optional* techs not in the seed — exotic
+or advanced: hybrid motors, aerospike, regenerative cooling, SRAD GPS, etc.) whose `requires`
+may reference seed ids. Users can add library nodes into their tree from the editor's library browser.
+Seed status: everything `'none'` (the owner unlocks things themselves) — except nothing.
+
+## DOM contract (`index.html`, already written)
+
+```
+body
+  header#topbar
+    .brand  (#app-title contenteditable? no: span#app-title)
+    #search (input), #filter-btn, #filter-menu (popover div)
+    #stats  (progress readout)
+    buttons: #btn-new, #btn-library, #btn-fit, #btn-relayout, #btn-export, #btn-import (+ hidden input#import-file), #btn-menu (more: reset) #more-menu
+  main#workspace
+    #graph-wrap > svg#graph (graph owns everything inside) + #minimap (graph may use) + #legend (app fills)
+    aside#panel (panel owns contents; add class .open to show)
+  div#modal-root            (editor renders its modals inside)
+  dialog#confirm-dialog     (core.js util.confirm)
+  div#toasts
+```
+
+## Visual design
+
+Dark "mission control / KSP-style tech tree" aesthetic. Deep-space navy background with a subtle
+starfield/grid, glowing node cards, monospace accents. CSS custom properties are defined in
+`css/base.css` `:root` and MUST be used by all component CSS:
+
+```
+--bg:#070b16; --bg-2:#0c1324; --panel:#0f1830; --panel-2:#16213f; --border:#24345e;
+--text:#e6ecff; --text-dim:#8a98c2; --accent:#38bdf8; --accent-2:#f59e0b; --danger:#f43f5e; --ok:#22c55e;
+--radius:12px; --shadow:0 10px 30px rgba(0,0,0,.45);
+--font: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+--mono: ui-monospace, 'Cascadia Code', 'JetBrains Mono', Consolas, monospace;
+--cat-foundations:#94a3b8; --cat-propulsion:#f97316; --cat-structures:#a78bfa; --cat-aerodynamics:#22d3ee;
+--cat-avionics:#4ade80; --cat-software:#60a5fa; --cat-recovery:#f472b6; --cat-manufacturing:#facc15;
+--cat-testing:#fb7185; --cat-vehicles:#38bdf8;
+--state-locked:#3a4566; --state-available:#e6ecff; --state-progress:#f59e0b; --state-unlocked:#22c55e;
+```
+z-index scale: graph 1, legend/minimap 5, panel 20, topbar 30, menus 40, modal 50, confirm 60, toasts 70.
+Panel width: 400px desktop, full width under 720px. Topbar height: 56px (`--topbar-h`).
+Class-name prefixes to avoid collisions: graph `.g-…`, panel `.p-…`, editor `.e-…`, app/base `.app-…`/generic
+(`.btn`, `.btn-primary`, `.btn-danger`, `.btn-ghost`, `.chip`, `.input`, `.menu`, `.toast` are generic and defined in base.css — components may use them).

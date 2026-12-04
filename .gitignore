@@ -1,0 +1,17 @@
+# Dependencies (the app has none, but keep stray installs out of git)
+node_modules/
+
+# NOTE: dist/ is intentionally committed — dist/PetroSpaceProgram.html is the
+# self-contained single-file app. Rebuild it with `npm run build`.
+
+# OS / editor clutter
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+.vscode/
+.idea/
+
+# Logs
+*.log
+npm-debug.log*

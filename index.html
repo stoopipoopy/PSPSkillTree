@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Petro Space Program — Tech Tree</title>
+  <meta name="description" content="Petro Space Program: an engineering portfolio skill tree and log for amateur rocketry and aerospace projects.">
+  <meta name="theme-color" content="#070b16">
+  <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="stylesheet" href="css/base.css">
+  <link rel="stylesheet" href="css/graph.css">
+  <link rel="stylesheet" href="css/panel.css">
+  <link rel="stylesheet" href="css/editor.css">
+</head>
+<body>
+  <header id="topbar">
+    <div class="brand">
+      <img src="assets/icon.svg" alt="" class="brand-logo" width="32" height="32">
+      <div class="brand-text">
+        <span id="app-title">Petro Space Program</span>
+        <span class="brand-sub">Tech Tree &amp; Engineering Log</span>
+      </div>
+    </div>
+
+    <div class="app-search">
+      <input id="search" class="input" type="search" placeholder="Search techs…  ( / )" autocomplete="off">
+      <button id="filter-btn" class="btn btn-ghost" title="Filter" aria-haspopup="true">Filter</button>
+      <div id="filter-menu" class="menu" hidden></div>
+    </div>
+
+    <div id="stats" class="app-stats" aria-live="polite"></div>
+
+    <nav class="app-actions">
+      <button id="btn-new" class="btn btn-primary" title="Add a custom tech (N)">＋ New Tech</button>
+      <button id="btn-library" class="btn" title="Browse suggested techs">Library</button>
+      <button id="btn-fit" class="btn btn-ghost" title="Fit tree to view (F)">Fit</button>
+      <button id="btn-relayout" class="btn btn-ghost" title="Reset manual node positions">Auto-layout</button>
+      <button id="btn-export" class="btn btn-ghost" title="Export tree as JSON">Export</button>
+      <button id="btn-import" class="btn btn-ghost" title="Import tree from JSON">Import</button>
+      <input id="import-file" type="file" accept=".json,application/json" hidden>
+      <button id="btn-menu" class="btn btn-ghost" title="More" aria-haspopup="true">⋯</button>
+      <div id="more-menu" class="menu" hidden></div>
+    </nav>
+  </header>
+
+  <main id="workspace">
+    <div id="graph-wrap">
+      <svg id="graph" xmlns="http://www.w3.org/2000/svg" role="application" aria-label="Technology tree"></svg>
+      <div id="minimap"></div>
+      <div id="legend"></div>
+    </div>
+    <aside id="panel" aria-label="Tech details"></aside>
+  </main>
+
+  <div id="modal-root"></div>
+
+  <dialog id="confirm-dialog">
+    <form method="dialog" class="confirm-body">
+      <p class="confirm-msg"></p>
+      <div class="confirm-actions">
+        <button value="cancel" class="btn btn-ghost">Cancel</button>
+        <button value="ok" class="btn btn-primary confirm-ok">OK</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toasts" aria-live="polite"></div>
+
+  <script src="js/core.js"></script>
+  <script src="data/seed.js"></script>
+  <script src="data/library.js"></script>
+  <script src="js/store.js"></script>
+  <script src="js/graph.js"></script>
+  <script src="js/panel.js"></script>
+  <script src="js/editor.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
