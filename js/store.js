@@ -1126,7 +1126,7 @@
     return JSON.stringify(exportData(), null, 2);
   }
 
-  function importData(input, mode) {
+  function importData(input, mode, opts) {
     ensure();
     mode = mode === 'merge' ? 'merge' : 'replace';
     var data = input;
@@ -1180,6 +1180,7 @@
     }
 
     var droppedEdges = finalizeGraph(nodes);
+    if (opts && opts.markEdits) markIncomingEdits(incoming);
     refreshFields(nodes);                     // unedited seed text follows the current seed
     var presentIds = new Set(nodes.map(function (n) { return n.id; }));
     removed = removed.filter(function (id) { return !presentIds.has(id); });
@@ -1187,6 +1188,24 @@
     state = freshState(nodes, title, removed);
     commit('import', { mode: mode });
     return { added: added, updated: updated, droppedEdges: droppedEdges, skipped: res.skipped };
+  }
+
+  /**
+   * A file edited outside the app (text editor, script, assistant) changes seed text without touching
+   * `edited`. Mark every field that now differs from the current seed (and isn't older seed text) as
+   * edited, so refreshFields() keeps the outside edit instead of restoring the seed value.
+   */
+  function markIncomingEdits(list) {
+    var info = getSeedInfo();
+    list.forEach(function (n) {
+      if (n.origin !== 'seed') return;
+      var s = info.map.get(n.id);
+      if (!s) return;
+      n.edited = n.edited || [];
+      EDIT_FIELDS.forEach(function (f) {
+        if (n.edited.indexOf(f) < 0 && fieldDiffers(f, n, s) && !matchesOldSeed(n, f)) n.edited.push(f);
+      });
+    });
   }
 
   function resetToSeed() {

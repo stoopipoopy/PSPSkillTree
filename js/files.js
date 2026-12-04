@@ -163,7 +163,97 @@
   function writeToHandle(handle, text) {
     return Promise.resolve(handle.createWritable()).then(function (w) {
       return Promise.resolve(w.write(text)).then(function () { return w.close(); });
+    }).then(function () {
+      // remember what the file looks like now, so the watcher can tell our writes from outside edits
+      lastWrittenText = text;
+      return stampOf(handle).then(function (s) { if (s) known = s; });
     });
+  }
+
+  /* ---------------- watching the linked file for outside edits ---------------- */
+  // Another program (a text editor, a sync tool, an AI assistant…) may edit the linked .psp.json.
+  // We poll its lastModified/size; when it changes and the text differs from what we last wrote,
+  // the file wins if we have no unsaved changes, otherwise the user chooses.
+  var WATCH_MS = 2500;
+  var known = null;            // {t: lastModified, n: size} of the file as we last wrote/read it
+  var lastWrittenText = null;
+  var checking = null;
+  var conflictOpen = false;
+  var watchTimer = null;
+
+  function stampOf(handle) {
+    return Promise.resolve(handle.getFile()).then(function (f) {
+      return { t: f.lastModified, n: f.size, file: f };
+    }, function () { return null; });
+  }
+  function sameStamp(a, b) { return !!a && !!b && a.t === b.t && a.n === b.n; }
+
+  function loadExternal(text, quiet) {
+    clearTimeout(saveTimer); saveTimer = null;
+    return importText(text, st.name, 'replace', false, { markEdits: true }).then(function (res) {
+      lastWrittenText = text;
+      st.dirty = false;
+      st.lastSaved = known ? known.t : Date.now();
+      st.phase = 'idle'; st.error = null;
+      if (!quiet) util.toast('Reloaded ' + (st.name || 'file') + ' — it was changed outside the app (Ctrl+Z to undo).', 'info');
+      bus.emit('file:reloaded', { name: st.name, result: res });
+      render();
+      return true;
+    }, function (err) {
+      util.toast((st.name || 'The linked file') + ' was changed outside the app but could not be loaded: ' + errMsg(err) +
+        '. Your tree was left as it is.', 'error');
+      return false;
+    });
+  }
+
+  /**
+   * Check the linked file for outside edits. Resolves true when the caller may go on writing,
+   * false when an outside edit was found (it is then loaded or handed to the user to decide).
+   */
+  function checkExternal() {
+    if (!st.handle || conflictOpen) return Promise.resolve(!conflictOpen);
+    if (checking) return checking;
+    var handle = st.handle;
+    checking = queryPerm(handle).then(function (p) {
+      if (p !== 'granted') return true;
+      return stampOf(handle).then(function (s) {
+        if (!s || handle !== st.handle) return true;
+        if (!known) { known = { t: s.t, n: s.n }; return true; }
+        if (sameStamp(s, known)) return true;
+        return s.file.text().then(function (text) {
+          known = { t: s.t, n: s.n };
+          if (text === lastWrittenText) return true;      // e.g. touched but identical
+          var data = null;
+          try { data = JSON.parse(String(text).replace(/^\uFEFF/, '')); } catch (e) { data = null; }
+          if (!data || typeof data !== 'object') return true; // half-written by the other program: wait for the next change
+          if (!st.dirty) return loadExternal(text).then(function () { return false; });
+          conflictOpen = true;
+          clearTimeout(saveTimer); saveTimer = null;
+          return util.confirm((st.name || 'Your linked file') + ' was changed outside the app, but you also have unsaved changes here.\n\n' +
+            'Load the file’s version? (Your current tree stays available through Undo and the automatic backups.) ' +
+            'Choose Cancel to keep your version and overwrite the file.', { okText: 'Load file version' })
+            .then(function (ok) {
+              conflictOpen = false;
+              if (ok) return loadExternal(text).then(function () { return false; });
+              lastWrittenText = null;
+              setTimeout(function () { writeLinked(false); }, 0); // after this check settles, or it would block the write
+              return false;
+            });
+        });
+      });
+    }).catch(function (err) {
+      console.warn('[PSP.files] watch check failed:', err);
+      return true;
+    }).then(function (r) { checking = null; return r; });
+    return checking;
+  }
+
+  function startWatching() {
+    if (watchTimer) return;
+    watchTimer = setInterval(function () {
+      if (st.handle && !writing && st.phase !== 'saving' && st.phase !== 'permission' && !document.hidden) checkExternal();
+    }, WATCH_MS);
+    window.addEventListener('focus', function () { if (st.handle && !writing) checkExternal(); });
   }
 
   /** Write current state to the linked handle. Coalesces concurrent requests. */
@@ -180,6 +270,8 @@
       }
       st.phase = 'saving';
       render();
+      return checkExternal().then(function (go) {
+      if (!go) { if (st.phase === 'saving') st.phase = 'idle'; return false; } // outside edit found: loaded or user deciding
       var dirtyBefore = st.dirty;
       st.dirty = false; // changes arriving during the write mark it dirty again
       return content().then(function (text) {
@@ -196,6 +288,7 @@
         console.error('[PSP.files] write failed:', err);
         if (interactive) util.toast('Could not save to ' + (st.name || 'file') + ': ' + st.error, 'error');
         return false;
+      });
       });
     }).catch(function (err) {
       st.phase = 'error';
@@ -258,12 +351,14 @@
     st.name = (handle && handle.name) || null;
     st.phase = 'idle';
     st.error = null;
+    known = null; lastWrittenText = null;
     persistHandle(handle);
   }
 
   function unlink() {
     clearTimeout(saveTimer); saveTimer = null;
     st.handle = null; st.name = null; st.phase = 'idle'; st.error = null; st.lastSaved = null;
+    known = null; lastWrittenText = null;
     persistHandle(null);
     render();
   }
@@ -314,7 +409,7 @@
    * first (so thumbnails resolve when the UI re-renders), then the tree goes to store.importData().
    * Resolves to importData's result; rejects with a readable Error on invalid files.
    */
-  function importText(text, name, mode, external) {
+  function importText(text, name, mode, external, opts) {
     var data = null;
     if (text && typeof text === 'object') data = text;
     else { try { data = JSON.parse(String(text).replace(/^\uFEFF/, '')); } catch (e) { data = null; } }
@@ -340,10 +435,10 @@
       }
     }
     return before.then(function () {
-      if (external) return PSP.store.importData(payload, mode === 'merge' ? 'merge' : 'replace') || {};
+      if (external) return PSP.store.importData(payload, mode === 'merge' ? 'merge' : 'replace', opts) || {};
       suppressChange++;
       try {
-        return PSP.store.importData(payload, mode === 'merge' ? 'merge' : 'replace') || {};
+        return PSP.store.importData(payload, mode === 'merge' ? 'merge' : 'replace', opts) || {};
       } finally {
         suppressChange--;
       }
@@ -400,6 +495,8 @@
               link(handle);
               st.dirty = false;
               st.lastSaved = file.lastModified || Date.now();
+              known = { t: file.lastModified, n: file.size };
+              lastWrittenText = text;
               util.toast('Opened ' + file.name + (st.autosave ? ' · autosave on' : ''), 'success');
               render();
               return true;
@@ -575,7 +672,14 @@
             st.lastSaved = file.lastModified || null;
             var upd = 0;
             try { upd = Date.parse((PSP.store.exportData() || {}).updatedAt) || 0; } catch (e) { /* ignore */ }
-            if (upd && st.lastSaved && upd > st.lastSaved + 2000) { st.dirty = true; scheduleAutosave(); }
+            if (upd && st.lastSaved && upd > st.lastSaved + 2000) { known = { t: file.lastModified, n: file.size }; st.dirty = true; scheduleAutosave(); return; }
+            // File newer than our data (edited while the app was closed) → load it. known stays null
+            // until checkExternal() reads the file, which then sees it as an outside change.
+            if (upd && st.lastSaved && st.lastSaved > upd + 2000) {
+              known = { t: -1, n: -1 };
+              return checkExternal();
+            }
+            known = { t: file.lastModified, n: file.size };
           }, function (err) {
             // file moved/deleted
             console.warn('[PSP.files] linked file no longer readable:', err);
@@ -620,6 +724,7 @@
     refreshTimer = setInterval(function () { if (st.handle && st.lastSaved) render(); }, REFRESH_MS);
     render();
     restore();
+    startWatching();
   }
 
   PSP.files = {

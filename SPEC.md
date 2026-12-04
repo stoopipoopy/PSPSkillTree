@@ -224,6 +224,10 @@ init(); open(); save(); saveAs(); isLinked() -> boolean; linkedName() -> string|
 ```
 Bus: listens `file:open`, `file:save`, `file:saveAs`; emits `file:status` {linked, name, dirty, autosave, lastSaved}.
 Renders a compact status pill into `#file-status` (e.g. "💾 my-tree.psp.json · saved 2m ago" / "unsaved").
+Watches the linked file (polls `lastModified`/size every 2.5 s and on window focus, and before every write).
+If the file changed and its text isn't what we last wrote, there are two cases. Without unsaved changes, it is
+re-imported with `store.importData(data, 'replace', {markEdits: true})`, which is one undoable step. Seed fields
+that differ from the seed are marked edited. With unsaved changes, `util.confirm` asks which version wins. Emits `file:reloaded` {name, result}.
 
 ### timeline.js — `PSP.timeline` (NEW)
 `init(); open(); close()`. Bus: `timeline:open`. A large modal (rendered in `#modal-root`, own `.t-` classes) with:

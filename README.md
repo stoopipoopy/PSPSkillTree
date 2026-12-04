@@ -29,6 +29,10 @@ npm run app      # run the desktop app straight from the source folder
   **Undo/Redo** keeps the last 100 steps.
 - **Save to a file:** **⋯ → Save as…** (Ctrl+S) links the tree to a `*.psp.json` file. With **Autosave** on, every
   change is written to it, and the file includes your photos. **Open file…** (Ctrl+O) loads a tree.
+- **Editing the file outside the app:** the linked `*.psp.json` is plain JSON, so you (or an assistant) can edit it
+  in any text editor. The app checks it every few seconds and whenever its window gets focus. If the file changed,
+  the app reloads it and shows a notice; **Ctrl+Z** brings back the previous version. If you also have unsaved changes in the app, it asks
+  which version to keep. Edited built-in text is kept: it is not replaced by the updated built-in descriptions.
 - **Backups:** up to 10 rolling snapshots (at most one every 10 minutes, plus one before every import, reset or
   description refresh). Restore one from **⋯ → Restore backup…**.
 - **Photos:** attach images to log entries with the button, by drag & drop or by pasting. They're downscaled to 1600 px.
