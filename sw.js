@@ -5,7 +5,7 @@
  */
 'use strict';
 
-var CACHE_VERSION = 'v3';
+var CACHE_VERSION = 'v4';
 var CACHE_PREFIX = 'psp-techtree-';
 var CACHE_NAME = CACHE_PREFIX + CACHE_VERSION;
 
@@ -20,6 +20,7 @@ var APP_SHELL = [
   './css/portfolio.css',
   './js/core.js',
   './data/seed.js',
+  './data/seed-history.js',
   './data/library.js',
   './js/store.js',
   './js/attachments.js',

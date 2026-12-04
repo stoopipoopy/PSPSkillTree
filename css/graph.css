@@ -179,8 +179,8 @@
 .g-vfar .g-card { stroke-width: 3; }
 /* perf: glow filters are expensive to re-rasterise; skip them while zooming, when very far out,
    and on dimmed/hidden nodes where they are barely visible anyway (CSS filter overrides the attribute) */
-#graph.g-zooming .g-card, #graph.g-zooming .g-sel-ring,
-#graph.g-vfar .g-card,
+#graph .g-zooming .g-card, #graph .g-zooming .g-sel-ring,
+#graph .g-vfar .g-card,
 #graph.g-hovering .g-node:not(.g-hl) .g-card,
 #graph.g-focusmode .g-fo-out .g-card,
 #graph.g-filtering .g-dim .g-card { filter: none; }

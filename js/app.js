@@ -1022,11 +1022,11 @@
       ]).then(function (mode) {
         if (!mode) return;
         if (PSP.files && typeof PSP.files.importText === 'function') {
-          return Promise.resolve(PSP.files.importText(data, file.name, mode, true)).then(function (r) { return finish(r || {}); });
+          return Promise.resolve(PSP.files.importText(data, file.name, mode, true)).then(function (r) { return finish(r || {}, mode); });
         }
-        return finish(PSP.store.importData(data, mode) || {});
+        return finish(PSP.store.importData(data, mode) || {}, mode);
       }).then(function () {});
-      function finish(res) {
+      function finish(res, mode) {
         var msg = (mode === 'replace' ? 'Tree replaced' : 'Merged') + ': ' +
           (res.added || 0) + ' added, ' + (res.updated || 0) + ' updated';
         if (res.skipped) msg += ', ' + res.skipped + ' skipped (invalid)';

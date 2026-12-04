@@ -11,17 +11,31 @@
   var STATUSES = ['none', 'in-progress', 'unlocked'];
   var ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
   var DATE_RE = /^(\d{4})-(\d{2})-(\d{2})/;
-  var MAX_TITLE = 120;
-  var MAX_DESC = 5000;
-  var MAX_TAG = 40;
-  var MAX_LOG_TITLE = 200;
-  var MAX_LOG_BODY = 50000;
+  /** Single source of truth for field limits (other modules read PSP.store.LIMITS). */
+  var LIMITS = Object.freeze({
+    title: 120,          // node title (chars)
+    description: 5000,   // node description (chars)
+    logTitle: 200,       // log entry title (chars)
+    logBody: 50000,      // log entry body (chars)
+    links: 50,           // links per log entry
+    tags: 30,            // tags per node
+    attachments: 12,     // image attachments per log entry
+    tagLength: 40,       // chars per tag
+    linkLength: 2000,    // chars per link
+    id: 80,              // max id length accepted
+    slug: 48             // max length of ids generated from titles
+  });
+  var MAX_TITLE = LIMITS.title;
+  var MAX_DESC = LIMITS.description;
+  var MAX_TAG = LIMITS.tagLength;
+  var MAX_LOG_TITLE = LIMITS.logTitle;
+  var MAX_LOG_BODY = LIMITS.logBody;
   var BACKUP_KEY = 'psp.techtree.backups';
   var MAX_BACKUPS = 10;
   var BACKUP_INTERVAL = 10 * 60 * 1000;
   var MAX_HISTORY = 100;
   var COALESCE_MS = 1500;
-  var MAX_ATTACH = 12;
+  var MAX_ATTACH = LIMITS.attachments;
   var EDIT_FIELDS = ['title', 'description', 'icon', 'category', 'requires', 'tags'];
   var ORIGINS = ['seed', 'library', 'custom'];
   var seedCache = null;      // { ref, len, libRef, nodes, map, ids, libIds, hash }
@@ -34,6 +48,7 @@
   var index = new Map();     // id -> Node (internal objects)
   var depthCache = new Map();
   var saveWarned = false;
+  var lastSaveError = null;
   var hist = { undo: [], redo: [], current: null, lastLayout: null };
   var batchDepth = 0, batchDirty = 0, batchReasons = [];
 
@@ -63,8 +78,8 @@
   function sanitizeId(v) {
     var s = str(v).trim();
     if (!s) return '';
-    if (ID_RE.test(s)) return s.slice(0, 80);
-    var slug = util.slugify(s);
+    if (ID_RE.test(s)) return s.slice(0, LIMITS.id).replace(/-+$/, '');
+    var slug = util.slugify(s, LIMITS.id);
     return ID_RE.test(slug) ? slug : '';
   }
 
@@ -98,7 +113,7 @@
     toList(v).forEach(function (x) {
       var t = oneLine(x, MAX_TAG);
       var k = t.toLowerCase();
-      if (t && !seen.has(k)) { seen.add(k); out.push(t); }
+      if (t && !seen.has(k) && out.length < LIMITS.tags) { seen.add(k); out.push(t); }
     });
     return out;
   }
@@ -117,8 +132,8 @@
       } else {
         s = 'https://' + s.replace(/^\/+/, '');
       }
-      s = s.slice(0, 2000);
-      if (out.indexOf(s) < 0) out.push(s);
+      s = s.slice(0, LIMITS.linkLength);
+      if (out.indexOf(s) < 0 && out.length < LIMITS.links) out.push(s);
     });
     return out;
   }
@@ -216,6 +231,20 @@
     return a[f] !== b[f];
   }
 
+  /**
+   * True if node n's `f` text (title/description) equals an OLDER seed version of that node, per
+   * PSP.SEED_HISTORY = {id: {t:[hash…], d:[hash…]}} (data/seed-history.js; optional). Such text was never edited.
+   */
+  var HISTORY_KEYS = { title: 't', description: 'd' };
+  function matchesOldSeed(n, f) {
+    var hist = PSP.SEED_HISTORY;
+    var key = HISTORY_KEYS[f];
+    if (!key || !isPlainObject(hist) || !hasOwn(hist, n.id)) return false;
+    var e = hist[n.id];
+    var list = isPlainObject(e) && Array.isArray(e[key]) ? e[key] : null;
+    return !!(list && list.length && list.indexOf(hashStr(str(n[f]))) >= 0);
+  }
+
   /** Fills origin / edited. Missing `edited` on a seed node (round 1/2 data) = every field that differs from the seed. */
   function deriveMeta(n) {
     var info = getSeedInfo();
@@ -224,7 +253,7 @@
     if (n.origin !== 'seed') { n.edited = []; return n; }
     if (!n.edited) {
       var s = info.map.get(n.id);
-      n.edited = s ? EDIT_FIELDS.filter(function (f) { return fieldDiffers(f, n, s); }) : [];
+      n.edited = s ? EDIT_FIELDS.filter(function (f) { return fieldDiffers(f, n, s) && !matchesOldSeed(n, f); }) : [];
     }
     return n;
   }
@@ -256,12 +285,16 @@
     };
   }
 
+  /** Generated ids: slug of the title, capped at LIMITS.slug chars even with the -2, -3… uniqueness suffix. */
   function uniqueId(base, taken) {
-    base = sanitizeId(base) || 'tech';
+    base = sanitizeId(util.slugify(base, LIMITS.slug)) || 'tech';
     if (!taken(base)) return base;
-    var i = 2;
-    while (taken(base + '-' + i)) i++;
-    return base + '-' + i;
+    var i = 2, id;
+    do {
+      var suffix = '-' + i++;
+      id = base.slice(0, Math.max(1, LIMITS.slug - suffix.length)).replace(/-+$/, '') + suffix;
+    } while (taken(id));
+    return id;
   }
 
   /** Drops self/dangling requires and breaks cycles (dropping back edges). Mutates nodes. Returns dropped edge count. */
@@ -364,6 +397,13 @@
       var s = info.map.get(n.id);
       if (!s) return;
       var ed = n.edited || [];
+      // Text still identical to an older seed version was never really edited (e.g. round 2 data that the
+      // round 3 migration marked as edited because it differed from the then-current seed): un-mark it.
+      ['title', 'description'].forEach(function (f) {
+        var k = ed.indexOf(f);
+        if (k >= 0 && matchesOldSeed(n, f)) ed.splice(k, 1);
+      });
+      n.edited = ed;
       ['title', 'description', 'icon', 'category', 'tags'].forEach(function (f) {
         if (ed.indexOf(f) >= 0 || !fieldDiffers(f, n, s)) return;
         n[f] = f === 'tags' ? s.tags.slice() : s[f];
@@ -381,6 +421,18 @@
     });
     finalizeGraph(nodes);
     return changed.size;
+  }
+
+  /** Some seed node is marked edited but still holds outdated seed text (title/description) -> refresh needed. */
+  function hasStaleSeedText(nodes) {
+    var info = getSeedInfo();
+    return nodes.some(function (n) {
+      if (n.origin !== 'seed' || !n.edited) return false;
+      var s = info.map.get(n.id);
+      return !!s && ['title', 'description'].some(function (f) {
+        return n.edited.indexOf(f) >= 0 && n[f] !== s[f] && matchesOldSeed(n, f);
+      });
+    });
   }
 
   function appendMissingSeeds(nodes, removed) {
@@ -433,32 +485,63 @@
     return data;
   }
 
+  function isQuotaError(e) {
+    if (!e) return false;
+    return e.name === 'QuotaExceededError' || e.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+      e.code === 22 || e.code === 1014 || /quota/i.test(String(e.message || ''));
+  }
+
+  /** Saving failed: data stays in memory. Emits store:save-error every time, toasts once per failure streak. */
+  function reportSaveError(e) {
+    var quota = isQuotaError(e);
+    lastSaveError = { error: e, quota: quota, at: new Date().toISOString() };
+    console.warn('[PSP.store] Could not save to localStorage:', e);
+    if (PSP.bus) PSP.bus.emit('store:save-error', { error: e, quota: quota });
+    if (!saveWarned && util && typeof util.toast === 'function') {
+      saveWarned = true;
+      try {
+        util.toast(quota
+          ? 'Browser storage is full, so your latest changes are only kept in memory. Use \u201cSave to a file\u201d (Ctrl+S) to keep them safe.'
+          : 'Could not save your tech tree to browser storage. Use \u201cSave to a file\u201d (Ctrl+S) to keep your changes.', 'error');
+      } catch (err) { /* ignore */ }
+    }
+  }
+
+  function saveOk() {
+    saveWarned = false;
+    lastSaveError = null;
+    return true;
+  }
+
   function save() {
     var ls = storage();
     if (!ls) return false;
     var json = JSON.stringify(state);
     try {
       ls.setItem(KEY, json);
-      saveWarned = false;
-      return true;
+      return saveOk();
     } catch (e) {
       // Storage full? The rolling backups are expendable: drop them (oldest first) to make room for the real data.
-      var list = readBackups();
-      while (list.length) {
-        list.shift();
-        try {
-          if (list.length) ls.setItem(BACKUP_KEY, JSON.stringify(list)); else ls.removeItem(BACKUP_KEY);
-        } catch (err) { continue; }
-        try { ls.setItem(KEY, json); saveWarned = false; return true; } catch (err) { /* keep trimming */ }
+      if (isQuotaError(e)) {
+        var list = readBackups();
+        while (list.length) {
+          list.shift();
+          try {
+            if (list.length) ls.setItem(BACKUP_KEY, JSON.stringify(list)); else ls.removeItem(BACKUP_KEY);
+          } catch (err) { continue; }
+          try { ls.setItem(KEY, json); return saveOk(); } catch (err) { /* keep trimming */ }
+        }
       }
-      console.warn('[PSP.store] Could not save to localStorage:', e);
-      if (!saveWarned && typeof document !== 'undefined' && util.toast) {
-        saveWarned = true;
-        try { util.toast('Could not save your tech tree (browser storage is full or disabled). Export a backup!', 'error'); }
-        catch (err) { /* ignore */ }
-      }
+      reportSaveError(e);
       return false;
     }
+  }
+
+  /** {ok:true} or {ok:false, quota, at, message} for the most recent localStorage save. */
+  function saveStatus() {
+    if (!lastSaveError) return { ok: true };
+    var e = lastSaveError.error;
+    return { ok: false, quota: lastSaveError.quota, at: lastSaveError.at, message: String((e && (e.message || e.name)) || e) };
   }
 
   /* ---------------- history (undo / redo) ---------------- */
@@ -721,7 +804,7 @@
       title = DEFAULT_TITLE;
       removed = [];
     }
-    if (data && data.seedVersion !== info.hash) {
+    if (data && (data.seedVersion !== info.hash || hasStaleSeedText(nodes))) {
       preSnap = JSON.stringify({ title: title, nodes: nodes, removedSeedIds: removed });
       var before = nodes.length;
       appendMissingSeeds(nodes, removed);
@@ -1202,9 +1285,12 @@
     lastSeedRefresh: lastSeedRefresh,
     getSeedVersion: getSeedVersion,
     EDIT_FIELDS: EDIT_FIELDS.slice(),
+    LIMITS: LIMITS,
     MAX_DESC: MAX_DESC,
     MAX_ATTACHMENTS: MAX_ATTACH,
-    BACKUP_KEY: BACKUP_KEY
+    BACKUP_KEY: BACKUP_KEY,
+    saveStatus: saveStatus,
+    hashText: function (s) { return hashStr(str(s)); }
   };
   Object.defineProperty(api, 'title', {
     enumerable: true,

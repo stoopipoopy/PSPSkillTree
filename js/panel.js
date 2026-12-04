@@ -23,6 +23,13 @@
     return { date: util.today(), title: '', body: '', links: '', attachments: [], newIds: [], pending: 0 };
   }
 
+  /** Log body cap: store.js truncates bodies to MAX_LOG_BODY (50000) — mirror it so we never save a cut-off note. */
+  function maxLogBody() {
+    var s = PSP.store;
+    var n = s && Number(s.MAX_LOG_BODY);
+    return n > 0 ? n : 50000;
+  }
+
   /* ---------------- attachments (guarded: PSP.attachments may be absent) ---------------- */
 
   var MAX_ATT = 12;
@@ -1004,6 +1011,55 @@
       body: 'p-' + p + '-body', links: 'p-' + p + '-links'
     };
 
+    // Notes body: no maxlength (the browser would silently truncate pastes); instead show a
+    // live counter and refuse to save over the store's cap with an inline message.
+    var bodyMax = maxLogBody();
+    var bodyCount = el('span', { class: 'p-count', 'aria-hidden': 'true' });
+    var bodyMsg = el('span', { class: 'p-field-error', id: ids.body + '-err', role: 'alert' });
+    var bodyMeta = el('div', { class: 'p-field-meta' }, bodyMsg, bodyCount);
+    var bodyTa = el('textarea', {
+      id: ids.body, class: 'input p-textarea', rows: '5',
+      placeholder: 'What did you build, test or learn? Results, numbers, lessons…',
+      dataset: { pk: p + '-body' },
+      'on:input': function (e) { draft.body = e.target.value; updateBodyCount(false); },
+      'on:paste': function (e) {
+        var cd = e.clipboardData;
+        var txt = cd && typeof cd.getData === 'function' ? cd.getData('text') : '';
+        if (!txt) return;
+        var ta = e.target;
+        var sel = (ta.selectionEnd || 0) - (ta.selectionStart || 0);
+        var next = bodyLen(ta.value) - Math.max(0, sel) + bodyLen(txt);
+        if (next > bodyMax) {
+          // Let the paste through untruncated, but tell the user right away.
+          setTimeout(function () { updateBodyCount(true); }, 0);
+        }
+      }
+    });
+    bodyTa.value = draft.body || '';
+    function bodyLen(s) { return String(s || '').replace(/\r\n?/g, '\n').length; }
+    function bodyOver() { return bodyLen(String(draft.body || '').replace(/\s+$/, '')) - bodyMax; }
+    function updateBodyCount(announce) {
+      var n = bodyLen(String(draft.body || '').replace(/\s+$/, ''));
+      var over = n - bodyMax;
+      bodyCount.textContent = n.toLocaleString() + ' / ' + bodyMax.toLocaleString();
+      bodyMeta.classList.toggle('p-near', n >= bodyMax * 0.9);
+      bodyMeta.classList.toggle('p-over', over > 0);
+      bodyTa.classList.toggle('p-invalid', over > 0);
+      if (over > 0) {
+        bodyTa.setAttribute('aria-invalid', 'true');
+        bodyTa.setAttribute('aria-describedby', bodyMsg.id);
+        if (announce || bodyMsg.textContent) {
+          bodyMsg.textContent = 'Notes are ' + over.toLocaleString() + ' characters over the ' +
+            bodyMax.toLocaleString() + '-character limit. Shorten them to save.';
+        }
+      } else {
+        bodyTa.removeAttribute('aria-invalid');
+        bodyTa.removeAttribute('aria-describedby');
+        bodyMsg.textContent = '';
+      }
+    }
+    updateBodyCount(false);
+
     var form = el('form', {
       class: 'p-log-form',
       'aria-label': opts.heading,
@@ -1016,6 +1072,11 @@
         var atts = cloneAtts(draft.attachments);
         if (draft.pending) {
           util.toast('Images are still being processed — try again in a moment.', 'warn');
+          return;
+        }
+        if (bodyOver() > 0) {
+          updateBodyCount(true);
+          bodyTa.focus();
           return;
         }
         if (!title && !body.trim() && atts.length) title = atts.length === 1 ? 'Photo' : atts.length + ' photos';
@@ -1090,16 +1151,9 @@
       ),
       el('label', { class: 'p-field', for: ids.body },
         el('span', { class: 'p-label' }, 'Notes'),
-        (function () {
-          var ta = el('textarea', {
-            id: ids.body, class: 'input p-textarea', rows: '5', maxlength: '50000',
-            placeholder: 'What did you build, test or learn? Results, numbers, lessons…',
-            dataset: { pk: p + '-body' }, 'on:input': bind('body')
-          });
-          ta.value = draft.body || '';
-          return ta;
-        })()
+        bodyTa
       ),
+      bodyMeta,
       el('label', { class: 'p-field', for: ids.links },
         el('span', { class: 'p-label' }, 'Links ', el('span', { class: 'p-label-dim' }, '(one per line)')),
         (function () {

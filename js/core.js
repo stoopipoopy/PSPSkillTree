@@ -54,13 +54,25 @@
       .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   };
 
-  util.slugify = function (s) {
-    return String(s || '')
+  util.SLUG_MAX = 48;
+
+  /** Slug [a-z0-9-]+ of at most `max` (default 48) chars, cut at a hyphen when possible; HTML-ish junk stripped. */
+  util.slugify = function (s, max) {
+    max = max > 0 ? Math.floor(max) : util.SLUG_MAX;
+    var slug = String(s == null ? '' : s)
+      .replace(/\x3c!--[\s\S]*?--\x3e/g, ' ')
+      .replace(/<\/?[a-z!?][^<>]*>?/gi, ' ')               // tags (incl. unterminated ones)
+      .replace(/&(?:#\d+|#x[0-9a-f]+|[a-z][a-z0-9]*);?/gi, ' ') // entities
       .toLowerCase()
       .normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
       .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 60) || 'tech';
+      .replace(/^-+|-+$/g, '');
+    if (slug.length > max) {
+      var cut = slug.slice(0, max + 1);
+      var dash = cut.lastIndexOf('-');
+      slug = (dash >= Math.floor(max / 2) ? cut.slice(0, dash) : slug.slice(0, max)).replace(/-+$/, '');
+    }
+    return slug || 'tech';
   };
 
   util.uid = function (prefix) {
@@ -121,7 +133,7 @@
   };
 
   util.toast = function (message, kind) {
-    var root = document.getElementById('toasts');
+    var root = typeof document !== 'undefined' ? document.getElementById('toasts') : null;
     if (!root) { console.log('[toast]', message); return; }
     var t = util.el('div', { class: 'toast toast-' + (kind || 'info') }, message);
     root.appendChild(t);

@@ -10,6 +10,10 @@
   --cat-avionics:#4ade80; --cat-software:#60a5fa; --cat-recovery:#f472b6; --cat-manufacturing:#facc15;
   --cat-testing:#fb7185; --cat-vehicles:#38bdf8;
   --state-locked:#3a4566; --state-available:#e6ecff; --state-progress:#f59e0b; --state-unlocked:#22c55e;
+  /* --border stays subtle for dividers/containers; control outlines use --border-strong (>=3:1 vs --bg/--panel/--panel-2).
+     --state-locked is a fill colour only (1.9:1) — never use it for text; use --text-dim. */
+  --border-strong:#6176a8; --border-hover:#7d90bf;
+  --tap-min:32px;
   --topbar-h:56px;
   color-scheme: dark;
 }
@@ -127,7 +131,12 @@ body {
   border-radius: 4px;
   padding: 1px 3px;
   margin: -1px -3px;
+  /* tap target: at least --tap-min tall without changing the visual line */
+  display: block;
+  min-height: var(--tap-min);
+  line-height: calc(var(--tap-min) - 2px);
 }
+#app-title:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 #app-title:hover { background: rgba(56,189,248,.08); }
 .app-title-input {
   font-weight: 700;
@@ -300,7 +309,7 @@ body {
   gap: 6px;
   height: 34px;
   padding: 0 12px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong);
   border-radius: 8px;
   background: var(--panel-2);
   color: var(--text);
@@ -311,7 +320,7 @@ body {
   user-select: none;
   transition: background-color .15s, border-color .15s, color .15s, box-shadow .15s, transform .05s;
 }
-.btn:hover { background: #1d2b52; border-color: #33487f; text-decoration: none; }
+.btn:hover { background: #1d2b52; border-color: var(--border-hover); text-decoration: none; }
 .btn:active { transform: translateY(1px); }
 .btn-primary {
   background: linear-gradient(180deg, #4cc7fb, var(--accent));
@@ -323,8 +332,14 @@ body {
 .btn-danger { background: rgba(244,63,94,.14); border-color: rgba(244,63,94,.6); color: #fecdd3; }
 .btn-danger:hover { background: var(--danger); border-color: var(--danger); color: #fff; }
 .btn-ghost { background: transparent; border-color: transparent; color: var(--text-dim); }
-.btn-ghost:hover { background: rgba(56,189,248,.08); border-color: var(--border); color: var(--text); }
+.btn-ghost:hover { background: rgba(56,189,248,.08); border-color: var(--border-strong); color: var(--text); }
 .btn-sm { height: 28px; padding: 0 9px; font-size: 12px; }
+/* small controls keep their look but get an invisible hit area of at least --tap-min */
+.btn-sm, button.chip, .app-onboard-close { position: relative; }
+.btn-sm::after, button.chip::after, .app-onboard-close::after {
+  content: ''; position: absolute; left: 0; right: 0; top: 50%;
+  height: max(100%, var(--tap-min)); transform: translateY(-50%);
+}
 .btn[aria-expanded="true"] { background: var(--panel-2); border-color: var(--accent); color: var(--text); }
 
 .chip {
@@ -333,7 +348,7 @@ body {
   gap: 5px;
   height: 22px;
   padding: 0 9px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong);
   border-radius: 11px;
   background: var(--bg-2);
   color: var(--text-dim);
@@ -348,7 +363,7 @@ button.chip:hover { border-color: var(--accent); color: var(--text); }
 .input {
   height: 34px;
   padding: 0 11px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong);
   border-radius: 8px;
   background: var(--bg-2);
   color: var(--text);
@@ -358,7 +373,7 @@ button.chip:hover { border-color: var(--accent); color: var(--text); }
 textarea.input { height: auto; min-height: 80px; padding: 8px 11px; resize: vertical; line-height: 1.5; }
 select.input { padding-right: 28px; }
 .input::placeholder { color: var(--text-dim); opacity: .8; }
-.input:hover { border-color: #33487f; }
+.input:hover { border-color: var(--border-hover); }
 .input:focus, .input:focus-visible {
   outline: none;
   border-color: var(--accent);
@@ -700,6 +715,15 @@ body:has(.app-onboard.show) #toasts { bottom: 104px; }
   #toasts { bottom: 14px; gap: 6px; }
   .toast { padding: 8px 12px 8px 11px; font-size: 12.5px; }
 }
+/* touch: real 40px targets for controls */
+@media (pointer: coarse) {
+  :root { --tap-min:40px; }
+  .btn, .input, select.input { min-height: 40px; }
+  #btn-undo, #btn-redo { width: 40px; }
+  .menu-item, .menu-check { min-height: 40px; }
+  .app-legend-head { min-height: 40px; }
+  .app-onboard-close { width: 40px; height: 40px; }
+}
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .001ms !important; transition-duration: .001ms !important; }
 }
@@ -740,6 +764,10 @@ body:has(.app-onboard.show) #toasts { bottom: 104px; }
 body.e-modal-open #toasts,
 body:has(.app-modal-backdrop) #toasts,
 body:has(#confirm-dialog[open]) #toasts { bottom: 18px; left: 50%; }
+/* phones: the editor modal is full-screen with its action footer at the bottom — keep toasts above it */
+@media (max-width: 720px) {
+  body.e-modal-open #toasts { bottom: 76px; }
+}
 
 /* ---------------- first-run onboarding card ---------------- */
 .app-onboard {

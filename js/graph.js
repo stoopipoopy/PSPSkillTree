@@ -204,7 +204,11 @@
     fitK: MIN_K,                       // zoom that fits the whole tree in the current view (drives floorK)
     hl: null,                          // current hover highlight: {nodes:{id:cls[]}, edges:[rec]}
     focusId: null, focusSet: null, preFocusT: null, focusBtn: null, focusChip: null,
-    route: null                        // routing context (column obstacles + lane counters)
+    route: null,                       // routing context (column obstacles + lane counters)
+    structKey: '', layoutCache: null, cardSigs: Object.create(null),
+    lodLevel: -1,                      // current LOD threshold band (classes on .g-viewport)
+    rovingId: null, lastFocusId: null, // roving tabindex: the one card with tabindex=0
+    perf: { fullRenders: 0, patches: 0, layoutRuns: 0, layoutHits: 0, lastPatch: null }
   };
 
   function floorK() { return Math.max(ABS_MIN_K, Math.min(MIN_K, S.fitK || MIN_K)); }
@@ -398,6 +402,7 @@
     S.gridRect = svgEl('rect', { class: 'g-bg-grid', x: 0, y: 0, width: '100%', height: '100%', fill: 'url(#g-grid)' }, svg);
 
     S.viewport = svgEl('g', { class: 'g-viewport' }, svg);
+    S.lodLevel = -1;
     S.gTiers = svgEl('g', { class: 'g-tiers' }, S.viewport);
     S.gEdges = svgEl('g', { class: 'g-edges' }, S.viewport);
     S.gNodes = svgEl('g', { class: 'g-nodes' }, S.viewport);
@@ -421,18 +426,26 @@
     S.viewport.setAttribute('transform', 'translate(' + t.x.toFixed(2) + ' ' + t.y.toFixed(2) + ') scale(' + t.k.toFixed(4) + ')');
     S.gridPattern.setAttribute('patternTransform', 'translate(' + t.x.toFixed(2) + ' ' + t.y.toFixed(2) + ') scale(' + t.k.toFixed(4) + ')');
     S.starPattern.setAttribute('patternTransform', 'translate(' + (t.x * 0.35).toFixed(2) + ' ' + (t.y * 0.35).toFixed(2) + ')');
-    S.gridRect.setAttribute('opacity', clamp((t.k - 0.1) / 0.6, 0.25, 1).toFixed(2));
-    // level of detail: full cards >= .5; simplified (big one-line short title) below; icon pills below .17
-    toggle(S.svg, 'g-far', t.k < 0.45);
-    toggle(S.svg, 'g-lod', t.k < 0.5 && t.k >= 0.17);
-    toggle(S.svg, 'g-vfar', t.k < 0.17);
+    var gop = clamp((t.k - 0.1) / 0.6, 0.25, 1).toFixed(2);
+    if (gop !== S.gridOp) { S.gridOp = gop; S.gridRect.setAttribute('opacity', gop); }
+    // level of detail: full cards >= .5; simplified (big one-line short title) below; icon pills below .17.
+    // LOD classes live on the root <g class="g-viewport"> and are only touched when a threshold is
+    // crossed: cards are never re-rendered per zoom step (CSS shows/hides the LOD elements).
+    var lvl = t.k < 0.17 ? 3 : t.k < 0.45 ? 2 : t.k < 0.5 ? 1 : 0;
+    if (lvl !== S.lodLevel) {
+      S.lodLevel = lvl;
+      var vc = S.viewport.classList;
+      vc.toggle('g-far', lvl >= 2);
+      vc.toggle('g-lod', lvl === 1 || lvl === 2);
+      vc.toggle('g-vfar', lvl === 3);
+    }
     // while the scale is changing, drop glow filters (re-rasterising blurred cards each frame is the
     // dominant zoom cost with many nodes); restore shortly after the zoom settles.
     if (S.lastK !== t.k) {
       if (S.lastK != null) {
-        if (!S.zoomingT) S.svg.classList.add('g-zooming');
+        if (!S.zoomingT) S.viewport.classList.add('g-zooming');
         else clearTimeout(S.zoomingT);
-        S.zoomingT = setTimeout(function () { S.zoomingT = 0; S.svg.classList.remove('g-zooming'); }, 180);
+        S.zoomingT = setTimeout(function () { S.zoomingT = 0; if (S.viewport) S.viewport.classList.remove('g-zooming'); }, 180);
       }
       S.lastK = t.k;
     }
@@ -707,15 +720,28 @@
     return g;
   }
 
-  function buildNode(n, state, trunc) {
+  /** Classes on a node card that buildNode derives from data (everything else is transient UI state). */
+  function isDataClass(c) { return c === 'g-node' || c === 'g-custom' || c === 'g-pinned' || c.indexOf('g-s-') === 0; }
+
+  /**
+   * Build a node card. With `g` (an existing card element) the card is rebuilt IN PLACE: the element (and so
+   * keyboard focus, tabindex, transform, aria-pressed and transient classes like g-selected/g-hl/g-dim) is kept.
+   */
+  function buildNode(n, state, trunc, g) {
     var L = S.layout, cat = PSP.util.catOf(n);
     var predCount = L.preds[n.id].length, succCount = L.succs[n.id].length;
     var stateLabel = STATE_LABEL[state] || state;
-    var g = svgEl('g', {
-      class: 'g-node g-s-' + state + (n.custom ? ' g-custom' : '') + (L.manual[n.id] ? ' g-pinned' : ''),
-      'data-id': n.id, tabindex: 0, role: 'button',
-      'aria-label': (n.title || n.id) + ', ' + cat.label + ', ' + stateLabel
-    }, S.gNodes);
+    var cls = 'g-node g-s-' + state + (n.custom ? ' g-custom' : '') + (L.manual[n.id] ? ' g-pinned' : '');
+    var label = (n.title || n.id) + ', ' + cat.label + ', ' + stateLabel;
+    if (g) {
+      var keep = Array.prototype.filter.call(g.classList, function (c) { return !isDataClass(c); });
+      clear(g);
+      g.setAttribute('class', cls + (keep.length ? ' ' + keep.join(' ') : ''));
+      g.setAttribute('aria-label', label);
+    } else {
+      // roving tabindex: every card starts at -1; updateRoving() gives exactly one card tabindex=0
+      g = svgEl('g', { class: cls, 'data-id': n.id, tabindex: -1, role: 'button', 'aria-label': label }, S.gNodes);
+    }
     g.style.setProperty('--g-cat', cat.hex);
 
     var tip = String(n.title || n.id) + ' — ' + stateLabel + ' (' + cat.label + ')';
@@ -794,7 +820,9 @@
     return out;
   }
 
-  function buildEdge(from, to) {
+  var EDGE_DATA_CLS = { 'g-edge': 1, 'g-e-src-on': 1, 'g-e-done': 1, 'g-e-glow': 1, 'g-e-flow': 1 };
+
+  function edgeSig(from, to) {
     var sFrom = S.states[from], sTo = S.states[to];
     var srcOn = sFrom === 'unlocked';
     var cls = 'g-edge';
@@ -802,18 +830,50 @@
     if (srcOn && sTo === 'unlocked') cls += ' g-e-done';
     if (sTo === 'available' || sTo === 'unlocked') cls += ' g-e-glow';
     if (sTo === 'in-progress') cls += ' g-e-flow';
-    var g = svgEl('g', { class: cls, 'data-from': from, 'data-to': to }, S.gEdges);
-    var srcCat = PSP.util.catOf(S.nodeMap[from]);
-    g.style.setProperty('--g-edge-c', srcCat.hex);
+    return { cls: cls, color: PSP.util.catOf(S.nodeMap[from]).hex, glow: cls.indexOf('g-e-glow') >= 0, flow: sTo === 'in-progress' };
+  }
+
+  function fillEdge(rec, sig) {
+    var g = rec.g;
+    clear(g);
     var paths = [];
-    if (cls.indexOf('g-e-glow') >= 0) paths.push(svgEl('path', { class: 'g-edge-halo' }, g));
+    if (sig.glow) paths.push(svgEl('path', { class: 'g-edge-halo' }, g));
     paths.push(svgEl('path', { class: 'g-edge-line' }, g));
-    if (sTo === 'in-progress') paths.push(svgEl('path', { class: 'g-edge-flow' }, g));
-    var rec = { from: from, to: to, g: g, paths: paths };
+    if (sig.flow) paths.push(svgEl('path', { class: 'g-edge-flow' }, g));
+    rec.paths = paths;
+    rec.glow = sig.glow;
+    rec.flow = sig.flow;
+    rec.sig = sig.cls;
+    rec.color = sig.color;
+    g.style.setProperty('--g-edge-c', sig.color);
+  }
+
+  function buildEdge(from, to) {
+    var sig = edgeSig(from, to);
+    var g = svgEl('g', { class: sig.cls, 'data-from': from, 'data-to': to }, S.gEdges);
+    var rec = { from: from, to: to, g: g, paths: null };
+    fillEdge(rec, sig);
     S.edgeEls.push(rec);
     (S.edgesByNode[from] = S.edgesByNode[from] || []).push(rec);
     (S.edgesByNode[to] = S.edgesByNode[to] || []).push(rec);
     return rec;
+  }
+
+  /** Patch one edge after a state/category change: classes (keeping transient ones) and, if needed, its paths. */
+  function patchEdge(rec) {
+    var sig = edgeSig(rec.from, rec.to);
+    if (sig.cls === rec.sig && sig.color === rec.color) return false;
+    var keep = Array.prototype.filter.call(rec.g.classList, function (c) { return !EDGE_DATA_CLS[c]; });
+    rec.g.setAttribute('class', sig.cls + (keep.length ? ' ' + keep.join(' ') : ''));
+    var needPaths = sig.glow !== rec.glow || sig.flow !== rec.flow;
+    if (needPaths) {
+      fillEdge(rec, sig);
+      if (rec.d) for (var i = 0; i < rec.paths.length; i++) rec.paths[i].setAttribute('d', rec.d);
+    } else {
+      rec.sig = sig.cls;
+      if (sig.color !== rec.color) { rec.color = sig.color; rec.g.style.setProperty('--g-edge-c', sig.color); }
+    }
+    return true;
   }
 
   function updateEdge(rec) {
@@ -871,8 +931,65 @@
     });
   }
 
+  /* ---- structure keys + layout cache ---- */
+
+  /** DOM structure: which cards and edges exist (ids + requires). A change needs a full rebuild. */
+  function structKey(nodes) {
+    var parts = new Array(nodes.length);
+    for (var i = 0; i < nodes.length; i++) parts[i] = nodes[i].id + '<' + (nodes[i].requires || []).join(',');
+    return parts.join('|');
+  }
+
+  /** Auto-layout inputs (structure + the fields the column ordering sorts by). Manual pos is overlaid after. */
+  function layoutKey(nodes) {
+    var parts = new Array(nodes.length);
+    for (var i = 0; i < nodes.length; i++) {
+      var n = nodes[i];
+      parts[i] = n.id + '\u0001' + (n.requires || []).join(',') + '\u0001' + (n.category || '') + '\u0001' + (n.title || '');
+    }
+    return parts.join('\u0002');
+  }
+
+  function validPos(p) {
+    return !!(p && typeof p === 'object' && p.x !== null && p.y !== null && isFinite(+p.x) && isFinite(+p.y));
+  }
+
+  /**
+   * computeLayout() with a cache keyed by structure: the expensive crossing-reduction/placement only runs
+   * when ids/requires/category/title change; manual positions (drag) are overlaid on the cached auto layout.
+   */
+  function cachedLayout(nodes) {
+    var key = layoutKey(nodes), base;
+    if (S.layoutCache && S.layoutCache.key === key) { base = S.layoutCache.base; S.perf.layoutHits++; }
+    else { base = computeLayout(nodes, depthFn); S.layoutCache = { key: key, base: base }; S.perf.layoutRuns++; }
+    var byId = Object.create(null), pos = Object.create(null), manual = Object.create(null);
+    nodes.forEach(function (n) { if (n && n.id != null && !byId[n.id]) byId[n.id] = n; });
+    base.ids.forEach(function (id) {
+      var p = byId[id] && byId[id].pos;
+      if (validPos(p)) { manual[id] = true; pos[id] = { x: +p.x, y: +p.y }; }
+      else pos[id] = { x: base.auto[id].x, y: base.auto[id].y };
+    });
+    return {
+      ids: base.ids, byId: byId, preds: base.preds, succs: base.succs, depth: base.depth, cols: base.cols,
+      maxDepth: base.maxDepth, auto: base.auto, pos: pos, manual: manual, crossings: base.crossings
+    };
+  }
+
+  /** Everything a card's DOM depends on besides structure (compared field-by-field, no big strings). */
+  function cardSig(n, state, L) {
+    var preds = L.preds[n.id] || [], pt = '';
+    for (var i = 0; i < preds.length; i++) pt += (L.byId[preds[i]] && L.byId[preds[i]].title || preds[i]) + '\u0001';
+    return [state, n.title, n.icon, n.category, !!n.custom, n.description, n.unlockedAt, pt];
+  }
+  function sameSig(a, b) {
+    if (!a || !b || a.length !== b.length) return false;
+    for (var i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+    return true;
+  }
+
   function render() {
     if (!S.inited) return;
+    S.perf.fullRenders++;
     stopPosAnim();
     var nodes = [];
     try { nodes = PSP.store.getAll() || []; } catch (e) { console.error('[PSP.graph] store.getAll failed', e); }
@@ -880,7 +997,10 @@
     S.nodeMap = Object.create(null);
     S.states = Object.create(null);
     nodes.forEach(function (n) { S.nodeMap[n.id] = n; S.states[n.id] = stateOf(n.id); });
-    S.layout = computeLayout(nodes, depthFn);
+    S.structKey = structKey(nodes);
+    S.layout = cachedLayout(nodes);
+    S.cardSigs = Object.create(null);
+    S.layout.ids.forEach(function (id) { S.cardSigs[id] = cardSig(S.nodeMap[id], S.states[id], S.layout); });
     S.livePos = Object.create(null);
     S.layout.ids.forEach(function (id) { var p = S.layout.pos[id]; S.livePos[id] = { x: p.x, y: p.y }; });
     if (S.selectedId && !S.nodeMap[S.selectedId]) S.selectedId = null;
@@ -892,6 +1012,7 @@
     clear(S.gEdges);
     clear(S.gNodes);
     S.nodeEls = Object.create(null);
+    S.rovingId = null;
     S.edgeEls = [];
     S.edgesByNode = Object.create(null);
 
@@ -937,29 +1058,82 @@
     if (S.posAnim) { cancelAnimationFrame(S.posAnim); S.posAnim = 0; }
   }
 
-  function reposition() {
+  function reposition() { update({ reason: 'layout' }); }
+
+  /**
+   * Incremental update for every non-structural change (status, log, text edits, layout, undo/redo of those):
+   * only cards whose own data/derived state changed are rebuilt in place, only edges touching them are patched,
+   * and positions are tweened when the (cached) layout moved. Structural changes fall back to render().
+   */
+  function update(payload) {
     if (!S.inited) return;
+    var reason = payload && payload.reason;
+    if (!S.layout || reason === 'import' || reason === 'reset' || reason === 'init') { render(); return; }
     var nodes;
     try { nodes = PSP.store.getAll() || []; } catch (e) { return; }
-    var sameSet = nodes.length === Object.keys(S.nodeEls).length &&
-      nodes.every(function (n) { return !!S.nodeEls[n.id]; });
-    if (!sameSet) { render(); return; }
+    if (structKey(nodes) !== S.structKey) { render(); return; }
+    var t0 = performance.now();
+    S.perf.patches++;
 
-    stopPosAnim();
-    nodes.forEach(function (n) { S.nodeMap[n.id] = n; });
-    var old = S.livePos;
-    S.layout = computeLayout(nodes, depthFn);
-    var target = S.layout.pos;
-    S.layout.ids.forEach(function (id) {
+    var map = Object.create(null), states = Object.create(null);
+    nodes.forEach(function (n) { map[n.id] = n; states[n.id] = stateOf(n.id); });
+    var oldStates = S.states;
+    S.nodeMap = map;
+    S.states = states;
+    var L = cachedLayout(nodes);
+    S.layout = L;
+
+    // cards: rebuild in place only when something they display changed
+    var trunc = null, touched = Object.create(null), nCards = 0;
+    L.ids.forEach(function (id) {
       var el = S.nodeEls[id];
-      toggle(el, 'g-pinned', !!S.layout.manual[id]);
+      if (!el) return;
+      toggle(el, 'g-pinned', !!L.manual[id]);
+      var sig = cardSig(map[id], states[id], L);
+      if (sameSig(sig, S.cardSigs[id])) return;
+      var prev = S.cardSigs[id];
+      S.cardSigs[id] = sig;
+      trunc = trunc || makeTruncator();
+      buildNode(map[id], states[id], trunc, el);
+      nCards++;
+      // edges depend on endpoint states and the source category
+      if (!prev || prev[0] !== sig[0] || prev[3] !== sig[3] || oldStates[id] !== states[id]) touched[id] = true;
     });
-    buildTiers();
+    // edges touching changed nodes
+    var nEdges = 0, seen = new Set();
+    Object.keys(touched).forEach(function (id) {
+      (S.edgesByNode[id] || []).forEach(function (rec) {
+        if (seen.has(rec)) return;
+        seen.add(rec);
+        if (patchEdge(rec)) nEdges++;
+      });
+    });
+    S.perf.lastPatch = { cards: nCards, edges: nEdges };
+    if (nCards) {
+      buildTiers(); // tier unlocked counts (≤ one group per column: cheap)
+      computeMatches();
+      applyFilterClasses();
+      if (S.focusId) renderFocusChip();
+    }
+    repositionTo(L, reason === 'layout');
+    S.perf.lastPatch.ms = +(performance.now() - t0).toFixed(2);
+    scheduleMinimap();
+  }
 
-    var moved = S.layout.ids.some(function (id) {
+  /**
+   * Tween cards from their live positions to layout L's positions. No-op when nothing moved, unless `force`
+   * (a 'layout' change: pins changed, so tier bands + edge lanes are refreshed even without movement).
+   */
+  function repositionTo(L, force) {
+    var old = S.livePos;
+    var target = L.pos;
+    var moved = L.ids.some(function (id) {
       var o = old[id], t = target[id];
       return !o || Math.abs(o.x - t.x) > 1 || Math.abs(o.y - t.y) > 1;
     });
+    if (!moved && !force && !S.posAnim) return;
+    stopPosAnim();
+    buildTiers();
     var dragId = S.gesture && S.gesture.type === 'node' && S.gesture.moved ? S.gesture.id : null;
     function finish() {
       S.livePos = Object.create(null);
@@ -1015,7 +1189,9 @@
 
   function select(id) {
     S.selectedId = id && S.nodeMap[id] ? id : null;
+    if (S.selectedId) S.lastFocusId = S.selectedId;
     applySelection();
+    updateRoving();
     clearTimeout(S.ensureTimer);
     if (S.selectedId) {
       // after the side panel has slid in, nudge the view if the node ended up hidden behind it
@@ -1117,11 +1293,11 @@
       var out = !!set && !set[nid], el = S.nodeEls[nid];
       if (el.classList.contains('g-fo-out') !== out) {
         el.classList.toggle('g-fo-out', out);
-        el.setAttribute('tabindex', out ? '-1' : '0');
         if (out) el.setAttribute('aria-hidden', 'true'); else el.removeAttribute('aria-hidden');
       }
       toggle(el, 'g-fo-root', nid === id);
     });
+    updateRoving();
     S.edgeEls.forEach(function (rec) { toggle(rec.g, 'g-fo-out', !!set && !(set[rec.from] && set[rec.to])); });
     toggle(S.svg, 'g-focusmode', !!set);
     if (S.focusBtn) {
@@ -1245,7 +1421,9 @@
     if (S.focusId && S.focusSet && !S.focusSet[id]) { S.preFocusT = null; setFocusMode(null); }
     if (S.selectedId !== id) {
       S.selectedId = id;
+      S.lastFocusId = id;
       applySelection();
+      updateRoving();
       PSP.bus.emit('node:select', { id: id });
     }
     var p = S.livePos[id];
@@ -1475,6 +1653,26 @@
 
   function navigable(id) { return !!S.livePos[id] && !!S.nodeEls[id] && !(S.focusSet && !S.focusSet[id]); }
 
+  /**
+   * Roving tabindex: exactly one card is in the Tab order (tabindex=0): the most recently focused/selected
+   * card, else the selected one, else the first tier-1 card (top of column 0). All others are -1; arrow
+   * keys move focus between cards.
+   */
+  function updateRoving() {
+    var id = null;
+    if (S.lastFocusId && navigable(S.lastFocusId)) id = S.lastFocusId;
+    else if (S.selectedId && navigable(S.selectedId)) id = S.selectedId;
+    else if (S.layout) {
+      var col0 = S.layout.cols[0] || [];
+      for (var i = 0; i < col0.length && !id; i++) if (navigable(col0[i])) id = col0[i];
+      if (!id) for (var j = 0; j < S.layout.ids.length && !id; j++) if (navigable(S.layout.ids[j])) id = S.layout.ids[j];
+    }
+    var prev = S.rovingId;
+    if (prev && prev !== id && S.nodeEls[prev]) S.nodeEls[prev].setAttribute('tabindex', '-1');
+    S.rovingId = id;
+    if (id && S.nodeEls[id].getAttribute('tabindex') !== '0') S.nodeEls[id].setAttribute('tabindex', '0');
+  }
+
   function nearestToCenter() {
     var vis = visibleRect(), t = S.t, best = null, bestD = Infinity;
     var wx = (vis.cx - t.x) / t.k, wy = (vis.cy - t.y) / t.k;
@@ -1516,6 +1714,8 @@
   }
 
   function onFocusIn(e) {
+    var fid = nodeIdFromEvent(e);
+    if (fid && S.nodeEls[fid]) { S.lastFocusId = fid; updateRoving(); }
     if (S.restoringFocus) return;
     var id = nodeIdFromEvent(e);
     if (!id || !S.livePos[id]) return;
@@ -1616,7 +1816,10 @@
   function drawMinimap() {
     var mm = S.mm, canvas = mm.canvas, ctx = mm.ctx;
     if (!canvas || !ctx) return;
-    if (mm.zoomLabel) mm.zoomLabel.textContent = Math.round(S.t.k * 100) + '%';
+    if (mm.zoomLabel) {
+      var pct = Math.round(S.t.k * 100) + '%';
+      if (pct !== mm.pct) { mm.pct = pct; mm.zoomLabel.textContent = pct; }
+    }
     var cw = canvas.clientWidth, ch = canvas.clientHeight;
     if (!cw || !ch) return;
     var dpr = window.devicePixelRatio || 1;
@@ -1765,9 +1968,7 @@
       window.addEventListener('resize', PSP.util.debounce(onResize, 100));
     }
 
-    PSP.bus.on('state:changed', function (p) {
-      if (p && p.reason === 'layout') reposition(); else render();
-    });
+    PSP.bus.on('state:changed', update);
     PSP.bus.on('node:select', function (p) { select(p && p.id ? p.id : null); });
     PSP.bus.on('node:focus', function (p) { if (p && p.id) focus(p.id); });
     PSP.bus.on('filter:changed', function (p) {
@@ -1806,6 +2007,8 @@
     setFocusMode: function (id) { setFocusMode(id || null); },
     getFocusMode: function () { return S.focusId; },
     toggleFocusMode: toggleFocusMode,
+    /** Debug/perf counters: {fullRenders, patches, layoutRuns, layoutHits, lastPatch:{cards,edges,ms}}. */
+    perfStats: function () { return JSON.parse(JSON.stringify(S.perf)); },
     /** Pure, DOM-free layout (exposed for tests). */
     computeLayout: computeLayout,
     NODE_W: NODE_W,

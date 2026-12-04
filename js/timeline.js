@@ -95,7 +95,8 @@
         if (!e || !isIso(e.date)) return;
         items.push({
           type: 'log', key: 'l:' + n.id + ':' + e.id, date: e.date.slice(0, 10), node: n, cat: cat, entry: e,
-          hay: [e.title, e.body, (e.links || []).join(' '), n.title, n.id, cat.label, (n.tags || []).join(' ')]
+          hay: [e.title, e.body, (e.links || []).join(' '), n.title, n.id, cat.label, (n.tags || []).join(' '),
+            (e.attachments || []).map(function (a) { return (a && a.name) || ''; }).join(' ')]
             .join(' ').toLowerCase()
         });
       });
@@ -142,7 +143,7 @@
 
   function open() {
     if (!inited) init();
-    if (m) { m.search.focus(); return; }
+    if (m) { focusInitial(m); return; }
     var root = document.getElementById('modal-root') || document.body;
     Array.prototype.forEach.call(root.querySelectorAll('.t-backdrop.t-leaving'), function (n) { n.remove(); });
 
@@ -214,9 +215,10 @@
       backdrop: backdrop, dialog: dialog, body: body, head: head, statsEl: statsEl, chartEl: chartEl,
       search: search, typesEl: typesEl, orderBtn: orderBtn, chipsEl: chipsEl, resultEl: resultEl,
       toolbar: toolbar, feedEl: feedEl, gradId: gradId, prevFocus: document.activeElement,
-      cleanup: [], chartW: 0, shown: []
+      cleanup: [], chartW: 0, shown: [], gen: 0, urls: []
     };
     var me = m;
+    me.cleanup.push(function () { me.gen++; revokeURLs(me); });
 
     var downOnBackdrop = false;
     backdrop.addEventListener('mousedown', function (e) { downOnBackdrop = e.target === backdrop; });
@@ -270,8 +272,15 @@
     render({ keepScroll: false });
     requestAnimationFrame(function () {
       backdrop.classList.add('t-show');
-      if (m === me) { try { search.focus({ preventScroll: true }); } catch (err) { search.focus(); } }
+      if (m === me) focusInitial(me);
     });
+  }
+
+  /** Search box when there is something to search; else the empty-state CTA; else the dialog itself. */
+  function focusInitial(st) {
+    var target = !st.toolbar.hidden ? st.search
+      : (st.feedEl.querySelector('.btn-primary') || focusables(st.dialog)[0] || st.dialog);
+    try { target.focus({ preventScroll: true }); } catch (err) { target.focus(); }
   }
 
   function trapTab(e) {
@@ -294,10 +303,29 @@
     document.body.classList.remove('t-modal-open');
     // Only drop the shared class if no editor modal is still showing.
     if (!document.querySelector('#modal-root .e-backdrop:not(.e-leaving)')) document.body.classList.remove('e-modal-open');
-    var pf = cur.prevFocus;
-    if (!(opts && opts.noRestore) && pf && typeof pf.focus === 'function' && document.contains(pf) && pf !== document.body) {
+    var pf = restoreTarget(cur.prevFocus);
+    if (!(opts && opts.noRestore) && pf) {
       try { pf.focus({ preventScroll: true }); } catch (err) { /* ignore */ }
     }
+  }
+
+  function visible(n) {
+    return !!(n && n.isConnected && n !== document.body && typeof n.focus === 'function' &&
+      n.getClientRects().length && !n.closest('[hidden],[inert]'));
+  }
+
+  /** The opener if it is still visible; otherwise the trigger of the (now closed) menu it lived in. */
+  function restoreTarget(pf) {
+    if (visible(pf)) return pf;
+    if (pf && pf.closest) {
+      var menu = pf.closest('.menu, [role="menu"], [id$="-menu"]');
+      if (menu && menu.id) {
+        var trig = document.querySelector('[aria-controls="' + menu.id + '"]');
+        if (visible(trig)) return trig;
+      }
+    }
+    var fallback = document.getElementById('btn-menu');
+    return visible(fallback) && pf && pf !== document.body ? fallback : null;
   }
 
   function navigate(id) {
@@ -579,8 +607,9 @@
       root.appendChild(svg('path', { d: d + ' L' + (pad.l + pw) + ' ' + yL(0) + ' Z', class: 't-area', fill: 'url(#' + m.gradId + '-area)' }));
       root.appendChild(svg('path', { d: d, class: 't-line' }));
       var dg = svg('g', { class: 't-dots' });
+      var dotR = dots.length > pw / 12 ? 2.4 : 3.6;
       dots.forEach(function (p) {
-        var dot = svg('circle', { cx: p.x, cy: p.y, r: 3.6, class: 't-dot-pt' });
+        var dot = svg('circle', { cx: p.x, cy: p.y, r: dotR, class: 't-dot-pt' });
         dot.appendChild(svg('title', null, util.formatDate(p.g.date) + ' — unlocked ' +
           p.g.items.map(function (t) { return t.node.title; }).join(', ') + ' (total ' + p.total + ')'));
         dg.appendChild(dot);
@@ -653,6 +682,8 @@
 
   function renderFeed(shown, data, ts) {
     var feed = m.feedEl;
+    m.gen++;
+    revokeURLs(m);
     feed.textContent = '';
     if (!data.items.length) { feed.appendChild(emptyAll(data)); return; }
     if (!shown.length) { feed.appendChild(emptyFiltered()); return; }
@@ -744,8 +775,51 @@
           techChip(it, ts),
           el('span', { class: 't-kind', text: 'Log entry' })),
         e.title ? el('h4', { class: 't-entry-title' }, hl(e.title, ts)) : null,
-        bodyEl, moreBtn, linksEl)
+        bodyEl, moreBtn, shotsFor(it), linksEl)
     ), it.cat);
+  }
+
+  /* ---------------- attachment thumbnails ---------------- */
+
+  var MAX_SHOTS = 6;
+
+  function revokeURLs(st) {
+    if (!st || !st.urls) return;
+    st.urls.forEach(function (u) { try { URL.revokeObjectURL(u); } catch (err) { /* ignore */ } });
+    st.urls = [];
+  }
+
+  function shotsFor(it) {
+    var A = PSP.attachments;
+    var atts = (it.entry.attachments || []).filter(function (a) { return a && a.id; });
+    if (!atts.length || !A || typeof A.getURL !== 'function') return null;
+    var me = m, gen = m.gen;
+    var wrap = el('div', { class: 't-shots', role: 'group', 'aria-label': plural(atts.length, 'attached image') });
+    atts.slice(0, MAX_SHOTS).forEach(function (a, i) {
+      var extra = (i === MAX_SHOTS - 1 && atts.length > MAX_SHOTS) ? atts.length - MAX_SHOTS + 1 : 0;
+      var img = el('img', { class: 't-shot-img', alt: a.name || 'Attachment', draggable: 'false', decoding: 'async' });
+      var label = 'Open image ' + (i + 1) + ' of ' + atts.length + (a.name ? ': ' + a.name : '');
+      var btn = el('button', {
+        class: 't-shot is-loading', type: 'button', title: a.name || 'Open image',
+        'aria-label': label, dataset: { tfocus: 'shot:' + it.key + ':' + i },
+        'on:click': function (ev) {
+          ev.stopPropagation();
+          if (typeof A.openLightbox === 'function') {
+            try { A.openLightbox(atts, i); } catch (err) { console.error('[PSP.timeline] lightbox failed:', err); }
+          }
+        }
+      }, img, extra ? el('span', { class: 't-shot-more', 'aria-hidden': 'true', text: '+' + extra }) : null);
+      wrap.appendChild(btn);
+      Promise.resolve().then(function () { return A.getURL(a.id, true); }).then(function (url) {
+        if (!url) { btn.classList.remove('is-loading'); btn.classList.add('is-missing'); btn.title = 'Image not stored on this computer'; return; }
+        if (m !== me || me.gen !== gen) { URL.revokeObjectURL(url); return; }
+        me.urls.push(url);
+        img.onload = function () { btn.classList.remove('is-loading'); };
+        img.onerror = function () { btn.classList.remove('is-loading'); btn.classList.add('is-missing'); };
+        img.src = url;
+      }, function () { btn.classList.remove('is-loading'); btn.classList.add('is-missing'); });
+    });
+    return wrap;
   }
 
   function unlockItem(it, ts) {

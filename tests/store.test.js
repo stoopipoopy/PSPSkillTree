@@ -1094,6 +1094,197 @@ test('R3: undo/redo round-trips every mutation type', function () {
   s.redo(); assert.strictEqual(snap(), after);
 });
 
+/* ---------------- Round 4 ---------------- */
+test('R4: generated ids are capped at 48 chars (cut at a hyphen), junk stripped, still unique', function () {
+  var env = makeEnv();
+  var s = env.store;
+  var long = 'Advanced Regenerative Cooling Channel Design For Liquid Bipropellant Engines Part Two';
+  var a = s.add({ title: long });
+  assert.ok(a.id.length <= 48, a.id + ' too long');
+  assert.ok(/^[a-z0-9]+(-[a-z0-9]+)*$/.test(a.id));
+  assert.strictEqual(a.id, 'advanced-regenerative-cooling-channel-design-for');
+  var b = s.add({ title: long });
+  var c = s.add({ title: long });
+  assert.ok(b.id.length <= 48 && c.id.length <= 48);
+  assert.ok(/-2$/.test(b.id) && /-3$/.test(c.id), b.id + ' / ' + c.id);
+  assert.strictEqual(new Set([a.id, b.id, c.id]).size, 3);
+  var x = s.add({ title: '<script>alert(1)</script> <b>Bold</b> &amp; Tech &#39;X&#39;' });
+  assert.strictEqual(x.id, 'alert-1-bold-tech-x');
+  assert.strictEqual(env.PSP.util.slugify('<img src=x onerror=alert(1)>'), 'tech');
+  assert.strictEqual(env.PSP.util.slugify('a'.repeat(70)).length, 48, 'no hyphen -> hard cut');
+  assert.strictEqual(env.PSP.util.slugify('Thrust < 5 N & Isp > 200 s'), 'thrust-5-n-isp-200-s');
+  assert.strictEqual(env.PSP.util.slugify('Ünïcödé Rocket'), 'unicode-rocket');
+  // explicit ids up to 80 chars keep working
+  var id80 = 'x'.repeat(70) + '-explicit';
+  assert.strictEqual(s.add({ title: 'Explicit', id: id80 }).id, id80);
+  // import of nodes without ids gets capped generated ids too
+  s.importData({ format: 'psp-techtree', version: 1, removedSeedIds: [], nodes: [{ title: long + ' imported' }] }, 'merge');
+  assert.ok(s.getAll().every(function (n) { return n.id.length <= 80; }));
+});
+
+test('R4: LIMITS is the single source of truth and is enforced', function () {
+  var env = makeEnv();
+  var s = env.store, L = s.LIMITS;
+  assert.deepStrictEqual(plain({ title: L.title, description: L.description, logTitle: L.logTitle, logBody: L.logBody, links: L.links, tags: L.tags, attachments: L.attachments }),
+    { title: 120, description: 5000, logTitle: 200, logBody: 50000, links: 50, tags: 30, attachments: 12 });
+  assert.ok(Object.isFrozen(L));
+  assert.strictEqual(s.MAX_DESC, L.description);
+  assert.strictEqual(s.MAX_ATTACHMENTS, L.attachments);
+  var tags = []; for (var i = 0; i < 40; i++) tags.push('t' + i);
+  var n = s.add({ title: 'T'.repeat(200), tags: tags });
+  assert.strictEqual(n.title.length, L.title);
+  assert.strictEqual(n.tags.length, L.tags);
+  var links = []; for (var j = 0; j < 60; j++) links.push('https://e.com/' + j);
+  var e = s.addLog(n.id, { title: 'L'.repeat(300), body: 'b'.repeat(L.logBody + 10), links: links });
+  assert.strictEqual(e.title.length, L.logTitle);
+  assert.strictEqual(e.body.length, L.logBody);
+  assert.strictEqual(e.links.length, L.links);
+});
+
+function quotaStorage() {
+  var storage = makeStorage();
+  storage.full = false;
+  storage.setItem = function (k, v) {
+    if (storage.full) { var e = new Error('The quota has been exceeded.'); e.name = 'QuotaExceededError'; e.code = 22; throw e; }
+    storage.data[k] = String(v);
+  };
+  return storage;
+}
+
+test('R4: quota errors keep data in memory, emit store:save-error and toast once', function () {
+  var storage = quotaStorage();
+  var env = makeEnv({ storage: storage });
+  var s = env.store;
+  var toasts = [], errs = [];
+  env.PSP.util.toast = function (msg, kind) { toasts.push({ msg: msg, kind: kind }); };
+  env.PSP.bus.on('store:save-error', function (p) { errs.push(p); });
+  s.setTitle('Before Full');
+  assert.strictEqual(s.saveStatus().ok, true);
+  storage.full = true;
+  var origWarn = console.warn; console.warn = function () {};
+  try {
+    s.add({ title: 'In Memory One' });
+    s.add({ title: 'In Memory Two' });
+  } finally { console.warn = origWarn; }
+  assert.ok(s.get('in-memory-one') && s.get('in-memory-two'), 'data kept in memory');
+  assert.strictEqual(errs.length, 2, 'emitted per failed save');
+  assert.strictEqual(errs[0].error.name, 'QuotaExceededError');
+  assert.strictEqual(errs[0].quota, true);
+  assert.strictEqual(toasts.length, 1, 'toast only once');
+  assert.strictEqual(toasts[0].kind, 'error');
+  assert.ok(/Save to a file/.test(toasts[0].msg), toasts[0].msg);
+  var st = s.saveStatus();
+  assert.strictEqual(st.ok, false);
+  assert.strictEqual(st.quota, true);
+  assert.strictEqual(persisted(env).title, 'Before Full', 'old data untouched in storage');
+  assert.ok(s.canUndo());
+  // storage frees up: next save succeeds and a later failure toasts again
+  storage.full = false;
+  s.setTitle('After Full');
+  assert.strictEqual(s.saveStatus().ok, true);
+  assert.ok(persisted(env).nodes.some(function (n) { return n.id === 'in-memory-two'; }));
+  storage.full = true;
+  console.warn = function () {};
+  try { s.setTitle('Full Again'); } finally { console.warn = origWarn; }
+  assert.strictEqual(toasts.length, 2);
+});
+
+test('R4: save errors without document/toast do not throw', function () {
+  var storage = quotaStorage();
+  var env = makeEnv({ storage: storage });
+  storage.full = true;
+  var origWarn = console.warn, origLog = console.log; console.warn = function () {}; console.log = function () {};
+  try { env.store.add({ title: 'Still Works' }); }
+  finally { console.warn = origWarn; console.log = origLog; }
+  assert.ok(env.store.get('still-works'));
+});
+
+test('R4: seed history - text matching an older seed version counts as unedited', function () {
+  var storage = makeStorage();
+  var OLD_DESC = 'Old seed wording for L1.';
+  var OLD_TITLE = 'Level One';
+  // A round-2 save: no edited/seedVersion, holding old seed text for l1 and a real user edit on basics.
+  var env = makeEnv({ storage: storage, seed: seedWith({ 'l1-rocketry': { title: OLD_TITLE, description: OLD_DESC } }) });
+  env.store.update('basics', { description: 'My own words' });
+  var saved = persisted(env);
+  delete saved.seedVersion;
+  saved.nodes.forEach(function (n) { delete n.edited; delete n.origin; });
+  storage.setItem(KEY, JSON.stringify(saved));
+  var h = env.store.hashText;
+  var history = { 'l1-rocketry': { t: [h(OLD_TITLE)], d: [h(OLD_DESC)] }, basics: { d: [h('Start here (v0).')] } };
+  var newSeed = seedWith({ 'l1-rocketry': { description: 'New L1 wording.' }, basics: { description: 'New basics.' } });
+  var env2 = makeEnv({ storage: storage, seed: newSeed, skipInit: true });
+  env2.PSP.SEED_HISTORY = history;
+  env2.store.init();
+  var l1 = env2.store.get('l1-rocketry');
+  assert.strictEqual(l1.description, 'New L1 wording.', 'old seed text upgraded');
+  assert.strictEqual(l1.title, 'L1 Rocketry', 'old seed title upgraded');
+  assert.deepStrictEqual(plain(l1.edited), []);
+  assert.strictEqual(env2.store.get('basics').description, 'My own words', 'real edits kept');
+  // Without history the same data keeps the old text (conservative behaviour preserved).
+  var storage3 = makeStorage(); storage3.setItem(KEY, JSON.stringify(saved));
+  var env3 = makeEnv({ storage: storage3, seed: newSeed });
+  assert.strictEqual(env3.store.get('l1-rocketry').description, OLD_DESC);
+});
+
+test('R4: seed history repairs round-3 data wrongly marked edited, even without a seed change', function () {
+  var storage = makeStorage();
+  var env = makeEnv({ storage: storage, seed: seedWith({ 'l1-rocketry': { description: 'Old L1.' } }) });
+  var saved = persisted(env);
+  var l1 = saved.nodes.find(function (n) { return n.id === 'l1-rocketry'; });
+  l1.edited = ['description'];           // what the R3 migration did to old text
+  var b = saved.nodes.find(function (n) { return n.id === 'basics'; });
+  b.description = 'User wrote this'; b.edited = ['description'];
+  storage.setItem(KEY, JSON.stringify(saved));
+  var newSeed = seedWith({ 'l1-rocketry': { description: 'New L1.' } });
+  // first load with the new seed but no history -> stays (edited)
+  var envA = makeEnv({ storage: storage, seed: newSeed });
+  assert.strictEqual(envA.store.get('l1-rocketry').description, 'Old L1.');
+  assert.strictEqual(persisted(envA).seedVersion, envA.store.getSeedVersion());
+  // now the history file ships: same seedVersion, but the stale text is detected and refreshed
+  var envB = makeEnv({ storage: storage, seed: newSeed, skipInit: true });
+  envB.PSP.SEED_HISTORY = { 'l1-rocketry': { d: [envB.store.hashText('Old L1.')] }, basics: { d: ['zzz'] } };
+  envB.store.init();
+  assert.strictEqual(envB.store.get('l1-rocketry').description, 'New L1.');
+  assert.deepStrictEqual(plain(envB.store.get('l1-rocketry').edited), []);
+  assert.strictEqual(envB.store.get('basics').description, 'User wrote this');
+  assert.deepStrictEqual(plain(envB.store.get('basics').edited), ['description']);
+  assert.strictEqual(envB.store.canUndo(), false);
+  // malformed history is ignored
+  var envC = makeEnv({ storage: makeStorage(), skipInit: true });
+  envC.PSP.SEED_HISTORY = { basics: 'nope', 'l1-rocketry': { d: 'x' } };
+  envC.store.init();
+  envC.store.refreshSeedText();
+});
+
+test('R4: data/seed-history.js loads and has the expected shape', function () {
+  var file = path.join(ROOT, 'data', 'seed-history.js');
+  if (!fs.existsSync(file)) return;
+  var ctx = { console: console }; ctx.window = ctx; ctx.PSP = {};
+  vm.createContext(ctx);
+  vm.runInContext(fs.readFileSync(file, 'utf8'), ctx, { filename: 'seed-history.js' });
+  var h = ctx.PSP.SEED_HISTORY;
+  assert.ok(h && typeof h === 'object');
+  var keys = Object.keys(h);
+  assert.ok(keys.length >= 50, 'entries: ' + keys.length);
+  keys.forEach(function (id) {
+    assert.ok(/^[a-z0-9-]+$/.test(id), id);
+    ['t', 'd'].forEach(function (k) {
+      if (h[id][k] == null) return;
+      assert.ok(Array.isArray(h[id][k]) && h[id][k].every(function (x) { return /^[0-9a-z]+$/.test(x); }), id + '.' + k);
+    });
+  });
+  // The hash function must agree with store.hashText (same FNV-1a over normalized text).
+  var env = makeEnv();
+  var real = fs.readFileSync(path.join(ROOT, 'data', 'seed.js'), 'utf8');
+  var sctx = { console: console }; sctx.window = sctx; sctx.PSP = {};
+  vm.createContext(sctx); vm.runInContext(real, sctx);
+  var hits = (sctx.PSP.SEED || []).filter(function (n) {
+    return h[n.id] && h[n.id].d && h[n.id].d.indexOf(env.store.hashText(String(n.description || '').trim())) >= 0;
+  }).length;
+  assert.ok(hits > 0, 'some current seed descriptions are recorded in history');
+});
+
 var pending = pending || [];
 setTimeout(function () {
   pending.forEach(function (fn, i) { test('R3: deferred check ' + (i + 1), fn); });
